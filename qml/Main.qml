@@ -33,7 +33,8 @@ ApplicationWindow {
     readonly property color chrome: followSystem ? system.window : dark ? "#202326" : "#eff0f1"
     readonly property color sidebar: chrome
     readonly property color ink: followSystem ? system.text : dark ? "#fcfcfc" : "#232629"
-    readonly property color accent: followSystem ? system.highlight : "#3daee9"
+    // CachyOS green from its logo; a lighter mint keeps contrast on dark backgrounds.
+    readonly property color accent: dark ? "#00d4a8" : "#00aa88"
     readonly property color line: Qt.alpha(ink, dark ? 0.16 : 0.13)
     readonly property color muted: Qt.alpha(ink, 0.62)
     readonly property color selected: Qt.alpha(accent, dark ? 0.38 : 0.26)
@@ -76,7 +77,7 @@ ApplicationWindow {
     palette.button: chrome
     palette.buttonText: ink
     palette.highlight: accent
-    palette.highlightedText: followSystem ? system.highlightedText : "#ffffff"
+    palette.highlightedText: dark ? "#0b1f1a" : "#ffffff"
     palette.placeholderText: muted
     palette.link: accent
 
@@ -1330,6 +1331,31 @@ ApplicationWindow {
                     ToolTip.visible: hovered || pressed
                     ToolTip.text: "Icon size: " + value + " px"
                     ToolTip.delay: 500
+                    // Drawn here because the KDE style takes its colors from the system scheme.
+                    background: Rectangle {
+                        x: zoom.leftPadding
+                        y: zoom.topPadding + (zoom.availableHeight - height) / 2
+                        width: zoom.availableWidth
+                        height: 4
+                        radius: 2
+                        color: window.line
+                        Rectangle {
+                            width: zoom.visualPosition * parent.width
+                            height: parent.height
+                            radius: 2
+                            color: window.accent
+                        }
+                    }
+                    handle: Rectangle {
+                        x: zoom.leftPadding + zoom.visualPosition * (zoom.availableWidth - width)
+                        y: zoom.topPadding + (zoom.availableHeight - height) / 2
+                        width: 14
+                        height: 14
+                        radius: 7
+                        color: zoom.pressed ? window.accent : window.canvas
+                        border.color: window.accent
+                        border.width: 2
+                    }
                 }
             }
         }
