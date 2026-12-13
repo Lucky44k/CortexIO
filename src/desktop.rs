@@ -461,6 +461,87 @@ impl ArchiveKey {
     }
 }
 
+impl ArchiveKey {
+    /// Everything that must match for a saved index to describe this archive.
+    fn identity(&self) -> Vec<u8> {
+        let path = self.path.as_os_str().as_encoded_bytes();
+        let modified = self
+            .modified
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(u128::MAX, |time| time.as_nanos());
+        let mut identity = b"cortexio archive index 1\n".to_vec();
+        for number in [self.device, self.inode, self.length] {
+            identity.extend_from_slice(&number.to_le_bytes());
+        }
+        identity.extend_from_slice(&modified.to_le_bytes());
+        identity.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        identity.extend_from_slice(path);
+        identity
+    }
+
+    fn saved(&self) -> Option<PathBuf> {
+        let name = format!(
+            "{:x}.index",
+            Sha256::digest(self.path.as_os_str().as_encoded_bytes())
+        );
+        Some(dirs::cache_dir()?.join("cortexio/archives").join(name))
+    }
+
+    /// A saved index, or `None` when it is missing, stale or unreadable.
+    fn load(&self) -> Option<crate::archive::Index> {
+        let file = self.saved()?;
+        let data = fs::read(&file).ok()?;
+        let index =
+            crate::archive::Index::decode(data.strip_prefix(self.identity().as_slice())?).ok()?;
+        // The modification time orders the store for pruning.
+        let _ = fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|file| file.set_modified(SystemTime::now()));
+        Some(index)
+    }
+
+    fn save(&self, index: &crate::archive::Index) -> io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        let file = self
+            .saved()
+            .ok_or_else(|| io::Error::other("XDG cache directory is unavailable"))?;
+        let folder = file.parent().expect("index folder");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+        let mut stage = tempfile::NamedTempFile::new_in(folder)?;
+        stage.write_all(&self.identity())?;
+        stage.write_all(&index.encode())?;
+        stage.persist(&file).map_err(|error| error.error)?;
+        prune(folder, INDEX_STORE_BYTES)
+    }
+}
+
+/// Remove the least recently used saved indexes beyond `limit` bytes.
+fn prune(folder: &Path, limit: u64) -> io::Result<()> {
+    let mut saved = Vec::new();
+    for item in fs::read_dir(folder)? {
+        let item = item?;
+        let metadata = item.metadata()?;
+        if item.path().extension() == Some(OsStr::new("index")) && metadata.is_file() {
+            saved.push((metadata.modified()?, metadata.len(), item.path()));
+        }
+    }
+    let mut total: u64 = saved.iter().map(|(_, size, _)| size).sum();
+    saved.sort();
+    for (_, size, path) in saved {
+        if total <= limit {
+            break;
+        }
+        fs::remove_file(path)?;
+        total -= size;
+    }
+    Ok(())
+}
+
+const INDEX_STORE_BYTES: u64 = 64 * 1024 * 1024;
 const ARCHIVE_CACHE_BYTES: usize = 12 * 1024 * 1024;
 
 pub struct Reader {
@@ -517,6 +598,11 @@ impl Reader {
                     let key = ArchiveKey::read(file)?;
                     if let Some(index) = self.archives.get(&key) {
                         index.list(path)?
+                    } else if let Some(index) = key.load() {
+                        let listing = index.list(path)?;
+                        let weight = index.weight();
+                        self.archives.insert(key, Arc::new(index), weight);
+                        listing
                     } else {
                         let archive = crate::archive::Archive { file: file.clone() };
                         let (listing, index) =
@@ -524,6 +610,8 @@ impl Reader {
                         if let Some(index) = index
                             && ArchiveKey::read(file)? == key
                         {
+                            // The saved copy is a convenience; a failed save is no error.
+                            let _ = key.save(&index);
                             let weight = index.weight();
                             self.archives.insert(key, Arc::new(index), weight);
                         }

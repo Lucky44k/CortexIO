@@ -149,6 +149,82 @@ impl Index {
         }
         children.finish()
     }
+
+    /// A compact binary form for the on-disk cache. Listing never takes a password, so an
+    /// index only ever holds names that the archive shows without one.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.bytes + self.members.len() * 26 + 4);
+        out.extend_from_slice(&(self.members.len() as u32).to_le_bytes());
+        for member in &self.members {
+            let path = member.path.as_os_str().as_bytes();
+            out.push(member.kind as u8);
+            out.extend_from_slice(&member.size.to_le_bytes());
+            let modified = member
+                .modified
+                .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+            out.extend_from_slice(
+                &modified
+                    .map_or(u64::MAX, |time| time.as_secs())
+                    .to_le_bytes(),
+            );
+            out.extend_from_slice(&modified.map_or(0, |time| time.subsec_nanos()).to_le_bytes());
+            out.extend_from_slice(&(path.len() as u32).to_le_bytes());
+            out.extend_from_slice(path);
+        }
+        out
+    }
+
+    pub fn decode(mut data: &[u8]) -> io::Result<Self> {
+        fn take<'a>(data: &mut &'a [u8], count: usize) -> io::Result<&'a [u8]> {
+            let (head, tail) = data
+                .split_at_checked(count)
+                .ok_or_else(|| invalid("Truncated archive index"))?;
+            *data = tail;
+            Ok(head)
+        }
+        fn number<const N: usize>(data: &mut &[u8]) -> io::Result<[u8; N]> {
+            Ok(take(data, N)?.try_into().expect("exact length"))
+        }
+        let count = u32::from_le_bytes(number(&mut data)?) as usize;
+        if count > MAX_ENTRIES {
+            return Err(invalid("Archive index is too large"));
+        }
+        let mut index = Self {
+            members: Vec::with_capacity(count),
+            bytes: 0,
+        };
+        for _ in 0..count {
+            let kind = match take(&mut data, 1)?[0] {
+                0 => Kind::File,
+                1 => Kind::Directory,
+                2 => Kind::Link,
+                3 => Kind::Other,
+                _ => return Err(invalid("Invalid archive index")),
+            };
+            let size = u64::from_le_bytes(number(&mut data)?);
+            let seconds = u64::from_le_bytes(number(&mut data)?);
+            let nanos = u32::from_le_bytes(number(&mut data)?);
+            let length = u32::from_le_bytes(number(&mut data)?) as usize;
+            let path = PathBuf::from(OsStr::from_bytes(take(&mut data, length)?));
+            let path = relative(&path)?;
+            if index.members.last().is_some_and(|last| last.path > path) {
+                return Err(invalid("Archive index is not sorted"));
+            }
+            index.bytes += path.capacity();
+            index.members.push(Member {
+                path,
+                kind,
+                size,
+                modified: (seconds != u64::MAX).then(|| {
+                    SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos.min(999_999_999))
+                }),
+            });
+        }
+        if !data.is_empty() {
+            return Err(invalid("Invalid archive index"));
+        }
+        Ok(index)
+    }
 }
 
 struct Children<'a> {

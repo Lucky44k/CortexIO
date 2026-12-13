@@ -7,7 +7,7 @@ fn report(label: &str, start: Instant) -> std::io::Result<()> {
         .lines()
         .find(|line| line.starts_with("VmHWM:"))
         .unwrap_or("");
-    println!("{label}: {:.2} s, {peak}", start.elapsed().as_secs_f64());
+    println!("{label}: {:.3} s, {peak}", start.elapsed().as_secs_f64());
     Ok(())
 }
 
@@ -63,6 +63,34 @@ fn main() -> std::io::Result<()> {
         )?;
         report(label, start)?;
         fs::remove_dir_all(&copy)?;
+    }
+    for extension in ["tar.zst", "zip"] {
+        let listed = fixture.path().join(format!("tree.{extension}"));
+        archive::create(
+            &listed,
+            &[file.clone(), tree.clone()],
+            3,
+            None,
+            &mut progress,
+        )?;
+        let start = Instant::now();
+        let (_, index) = archive::Archive { file: listed }.list_indexed(
+            std::path::Path::new("/"),
+            usize::MAX,
+            &mut progress,
+        )?;
+        report(
+            &format!("512 MiB + 5,000-member {extension} index scan"),
+            start,
+        )?;
+        let saved = fixture.path().join("saved.index");
+        fs::write(&saved, index.expect("index").encode())?;
+        let start = Instant::now();
+        archive::Index::decode(&fs::read(&saved)?)?;
+        report(
+            &format!("512 MiB + 5,000-member {extension} saved index load"),
+            start,
+        )?;
     }
     let sources: &[PathBuf] = std::slice::from_ref(&file);
     let archive_path = fixture.path().join("payload.tar.zst");

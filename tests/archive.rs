@@ -162,7 +162,15 @@ fn archive_index_lists_virtual_directories_and_respects_budget() {
         .unwrap();
     assert_eq!(root[0].name, "source");
     let path = std::path::Path::new("/source");
-    assert_eq!(index.unwrap().list(path).unwrap()[0].name, "member.txt");
+    let index = index.unwrap();
+    let original = &index.list(path).unwrap()[0];
+    let encoded = index.encode();
+    let index = cortexio::archive::Index::decode(&encoded).unwrap();
+    let member = &index.list(path).unwrap()[0];
+    assert_eq!(member.name, "member.txt");
+    assert_eq!(member.size, Some(4));
+    assert_eq!(member.modified, original.modified);
+    assert!(cortexio::archive::Index::decode(&encoded[..encoded.len() - 1]).is_err());
     let (child, index) = archive.list_indexed(path, 1, &mut progress).unwrap();
     assert!(index.is_none());
     assert_eq!(child[0].name, "member.txt");
