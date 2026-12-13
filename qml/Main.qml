@@ -1215,6 +1215,17 @@ ApplicationWindow {
                     onClicked: browser.action("paste-keep", "")
                 }
                 Tool {
+                    visible: browser.error.startsWith("Connection lost:")
+                    text: "Resume"
+                    icon.name: "media-playback-start"
+                    onClicked: browser.action("transfer-resume", "")
+                }
+                Tool {
+                    visible: browser.error.startsWith("Connection lost:")
+                    text: "Discard"
+                    onClicked: browser.action("transfer-discard", "")
+                }
+                Tool {
                     text: "Dismiss message"
                     icon.name: "dialog-close"
                     display: AbstractButton.IconOnly

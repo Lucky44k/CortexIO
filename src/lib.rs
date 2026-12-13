@@ -2,6 +2,7 @@ pub mod archive;
 pub mod cache;
 pub mod local;
 pub mod remote;
+pub mod transfer;
 pub mod vfs;
 
 #[cfg(feature = "desktop")]

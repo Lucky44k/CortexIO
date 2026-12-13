@@ -105,6 +105,7 @@ use crate::{
     archive::{self, Archive, Format},
     local::{self, Conflict},
     remote::{Connection, Remote},
+    transfer,
     vfs::{Backend, Entry, Location, Progress, invalid},
 };
 use cxx_qt::{CxxQtType, Threading};
@@ -282,6 +283,10 @@ pub struct BrowserState {
     conflict: Option<Transfer>,
     /// The last extraction request, kept for a retry with a password. Never holds the password.
     extraction: Option<Extraction>,
+    /// The last transfer between locations, kept to resume it after a lost connection.
+    transfer: Option<PendingTransfer>,
+    /// Whether the running operation belongs to `transfer`.
+    transfer_finishing: bool,
     cut: Option<(QStringList, LocalDirectory, Vec<SelectedFile>)>,
     pending_cut: Option<QStringList>,
     dirty: bool,
@@ -1031,6 +1036,23 @@ impl ffi::Browser {
         if !password_retry {
             self.as_mut().rust_mut().extraction = None;
         }
+        let resumable = result
+            .as_ref()
+            .is_err_and(|error| error.to_string().starts_with(transfer::RESUMABLE));
+        if resumable {
+            // The sessions of the interrupted transfer may be dead; reconnect on next use.
+            let names = self
+                .transfer
+                .iter()
+                .flat_map(PendingTransfer::connections)
+                .collect::<Vec<_>>();
+            for name in names {
+                self.as_mut().rust_mut().sessions.remove(&name);
+            }
+        } else if self.transfer_finishing {
+            self.as_mut().rust_mut().transfer = None;
+        }
+        self.as_mut().rust_mut().transfer_finishing = false;
         match result {
             Ok(result) => {
                 if let Some(details) = result.details {
@@ -1076,7 +1098,9 @@ impl ffi::Browser {
                     },
                 ));
                 // Earlier items may have completed before a later failure.
-                if !error.to_string().starts_with("Conflict:") {
+                // A refresh would replace the message that offers the retry.
+                let message = error.to_string();
+                if !message.starts_with("Conflict:") && !message.starts_with(transfer::RESUMABLE) {
                     self.request(true, false);
                 }
             }
@@ -1624,6 +1648,34 @@ impl ffi::Browser {
                     }),
                 )?;
             }
+            "transfer-resume" => {
+                let pending = self
+                    .transfer
+                    .clone()
+                    .ok_or_else(|| invalid("No transfer to resume"))?;
+                self.start_transfer(pending)?;
+            }
+            "transfer-discard" => {
+                let pending = self
+                    .as_mut()
+                    .rust_mut()
+                    .transfer
+                    .take()
+                    .ok_or_else(|| invalid("No transfer to discard"))?;
+                self.as_mut().set_error(QString::default());
+                self.run(
+                    "Removing partial files",
+                    Box::new(move |progress| {
+                        let to = pending.to.connect(progress)?;
+                        let mut state = pending
+                            .state
+                            .lock()
+                            .map_err(|_| invalid("Transfer state is unavailable"))?;
+                        transfer::discard(side(&to), &mut state);
+                        Ok(JobResult::changed())
+                    }),
+                )?;
+            }
             "extract-password" => {
                 let extraction = self
                     .extraction
@@ -1634,6 +1686,57 @@ impl ffi::Browser {
             _ => self.dispatch_files(action, arg)?,
         }
         Ok(())
+    }
+
+    fn start_transfer(mut self: Pin<&mut Self>, pending: PendingTransfer) -> io::Result<()> {
+        if self.operation.is_some() {
+            return Err(invalid("Wait for the current operation to finish"));
+        }
+        self.as_mut().rust_mut().transfer = Some(pending.clone());
+        self.as_mut().rust_mut().transfer_finishing = true;
+        self.run(
+            "Transferring files",
+            Box::new(move |progress| {
+                let connected: io::Result<_> = (|| {
+                    Ok((
+                        pending.from.connect(progress)?,
+                        pending.to.connect(progress)?,
+                    ))
+                })();
+                let (from, to) = connected.map_err(|error| {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        return error;
+                    }
+                    // Keep the parts of an earlier attempt until the server is reachable.
+                    io::Error::new(error.kind(), format!("{} {error}", transfer::RESUMABLE))
+                })?;
+                let mut state = pending
+                    .state
+                    .lock()
+                    .map_err(|_| invalid("Transfer state is unavailable"))?;
+                transfer::copy(
+                    side(&from),
+                    side(&to),
+                    &pending.sources,
+                    &pending.destination,
+                    &mut state,
+                    progress,
+                )?;
+                Ok(JobResult {
+                    message: "Transfer complete".into(),
+                    ..JobResult::changed()
+                })
+            }),
+        )
+    }
+
+    fn connection(&self, name: &str) -> io::Result<Connection> {
+        self.preferences
+            .connections
+            .iter()
+            .find(|item| item.name == name)
+            .cloned()
+            .ok_or_else(|| invalid("Saved connection was not found"))
     }
 
     fn extract(
@@ -2129,56 +2232,76 @@ impl ffi::Browser {
             }
             "upload" => {
                 let urls: Vec<String> = decode(arg)?;
-                let paths = urls
+                let sources = urls
                     .iter()
                     .map(|url| local_url(url))
                     .collect::<io::Result<Vec<_>>>()?;
-                self.run(
-                    "Uploading files",
-                    Box::new(move |progress| {
-                        for source in paths {
-                            let name = source
-                                .file_name()
-                                .ok_or_else(|| invalid("Missing source name"))?;
-                            Backend::upload(
-                                remote.as_ref(),
-                                &source,
-                                &parent.join(name),
-                                progress,
-                            )?;
-                        }
-                        Ok(JobResult::changed())
-                    }),
-                )
+                let pending = PendingTransfer {
+                    from: Endpoint::Local,
+                    to: Endpoint::Remote(self.connection(connection)?),
+                    sources,
+                    destination: parent,
+                    state: Arc::default(),
+                };
+                self.start_transfer(pending)
             }
             "download" => {
                 if paths.is_empty() {
                     return Err(invalid("Select remote files first"));
                 }
-                let destination = desktop::local_path(arg)?;
-                self.run(
-                    "Downloading files",
-                    Box::new(move |progress| {
-                        for path in paths {
-                            let name = path
-                                .file_name()
-                                .ok_or_else(|| invalid("Missing source name"))?;
-                            Backend::download(
-                                remote.as_ref(),
-                                &path,
-                                &destination.join(name),
-                                progress,
-                            )?;
-                        }
-                        Ok(JobResult {
-                            message: "Download complete".into(),
-                            ..JobResult::default()
-                        })
-                    }),
-                )
+                let pending = PendingTransfer {
+                    from: Endpoint::Remote(self.connection(connection)?),
+                    to: Endpoint::Local,
+                    sources: paths,
+                    destination: desktop::local_path(arg)?,
+                    state: Arc::default(),
+                };
+                self.start_transfer(pending)
             }
             _ => Err(invalid("This action is unavailable on remote connections")),
         }
+    }
+}
+
+/// One end of a transfer; remote ends connect anew for each attempt.
+#[derive(Clone)]
+enum Endpoint {
+    Local,
+    Remote(Connection),
+}
+
+impl Endpoint {
+    fn connect(&self, progress: &mut Progress<'_>) -> io::Result<Option<Remote>> {
+        match self {
+            Endpoint::Local => Ok(None),
+            Endpoint::Remote(connection) => connection.connect(progress).map(Some),
+        }
+    }
+}
+
+fn side(remote: &Option<Remote>) -> transfer::Side<'_> {
+    remote
+        .as_ref()
+        .map_or(transfer::Side::Local, transfer::Side::Remote)
+}
+
+#[derive(Clone)]
+struct PendingTransfer {
+    from: Endpoint,
+    to: Endpoint,
+    sources: Vec<PathBuf>,
+    destination: PathBuf,
+    state: Arc<Mutex<transfer::State>>,
+}
+
+impl PendingTransfer {
+    fn connections(&self) -> impl Iterator<Item = String> + '_ {
+        [&self.from, &self.to]
+            .into_iter()
+            .filter_map(|end| match end {
+                Endpoint::Remote(connection) => Some(connection.name.clone()),
+                Endpoint::Local => None,
+            })
     }
 }
 

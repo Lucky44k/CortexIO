@@ -177,3 +177,55 @@ fn rejects_untrusted_sftp_host_keys() {
         "SSH host key did not match a trusted known_hosts entry"
     );
 }
+
+#[test]
+#[ignore = "requires a disposable HTTPS WebDAV or SFTP fixture"]
+fn resumes_remote_transfers_after_a_lost_connection() {
+    use cortexio::transfer::{RESUMABLE, Side, State, copy};
+    let remote = fixture_connection().connect(&mut |_, _| Ok(())).unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let source = local.path().join("resume-source");
+    fs::create_dir(&source).unwrap();
+    let payload: Vec<u8> = (0..400_000).map(|offset| (offset % 241) as u8).collect();
+    fs::write(source.join("data.bin"), &payload).unwrap();
+    let drop_once = |state: &mut State, from, to, sources: &[PathBuf], target: &Path| {
+        let error = copy(from, to, sources, target, state, &mut |done, _| {
+            if done > 150_000 {
+                return Err(ErrorKind::ConnectionReset.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().starts_with(RESUMABLE), "{error}");
+        copy(from, to, sources, target, state, &mut |_, _| Ok(())).unwrap();
+    };
+
+    // Upload, interrupted and resumed.
+    drop_once(
+        &mut State::default(),
+        Side::Local,
+        Side::Remote(&remote),
+        std::slice::from_ref(&source),
+        Path::new(""),
+    );
+    // Download of the uploaded folder, interrupted and resumed.
+    let back = local.path().join("back");
+    fs::create_dir(&back).unwrap();
+    drop_once(
+        &mut State::default(),
+        Side::Remote(&remote),
+        Side::Local,
+        &[PathBuf::from("resume-source")],
+        &back,
+    );
+    assert_eq!(
+        fs::read(back.join("resume-source/data.bin")).unwrap(),
+        payload
+    );
+    let names: Vec<_> = remote
+        .list(Path::new("resume-source"), &mut |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(names.len(), 1, "no part files remain");
+    remote.delete(Path::new("resume-source/data.bin")).unwrap();
+    remote.delete(Path::new("resume-source")).unwrap();
+}

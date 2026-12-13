@@ -1,4 +1,7 @@
-use crate::vfs::{Backend, Capabilities, Entry, Progress, invalid};
+use crate::{
+    transfer::{self, Side},
+    vfs::{Backend, Capabilities, Entry, Progress, invalid},
+};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode};
 use reqwest::{
     Method, StatusCode,
@@ -11,18 +14,16 @@ use ssh2::{
 };
 use std::{
     ffi::OsString,
-    fs::{self, File},
-    hash::{BuildHasher, Hasher, RandomState},
-    io::{self, Read, Write},
+    fs,
+    io::{self, Read, Seek, SeekFrom, Write},
     net::{TcpStream, ToSocketAddrs},
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{SyncSender, sync_channel},
+    sync::mpsc::{Receiver, sync_channel},
     thread,
     time::{Duration, UNIX_EPOCH},
 };
-use tempfile::NamedTempFile;
 use url::Url;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -45,7 +46,12 @@ pub struct Connection {
 pub struct Remote(Transport);
 
 enum Transport {
-    Sftp { client: Sftp, root: PathBuf },
+    Sftp {
+        client: Sftp,
+        root: PathBuf,
+        /// Kept to read the error code that ssh2 file I/O errors lose.
+        session: Session,
+    },
     Dav(Dav),
 }
 
@@ -61,9 +67,16 @@ impl Connection {
         let endpoint = self.url()?;
         progress(0, None)?;
         let transport = match endpoint.scheme() {
-            "sftp" => self.connect_sftp(endpoint)?,
-            _ => self.connect_dav(endpoint, progress)?,
-        };
+            "sftp" => self.connect_sftp(endpoint),
+            _ => self.connect_dav(endpoint, progress),
+        }
+        .map_err(|error| {
+            // A failed handshake is not a transfer that could be resumed.
+            if transfer::is_network(&error) && error.kind() != io::ErrorKind::TimedOut {
+                return io::Error::other(error.to_string());
+            }
+            error
+        })?;
         progress(1, Some(1))?;
         Ok(Remote(transport))
     }
@@ -198,7 +211,11 @@ impl Connection {
                 "SFTP endpoint is not a directory",
             ));
         }
-        Ok(Transport::Sftp { client, root })
+        Ok(Transport::Sftp {
+            client,
+            root,
+            session,
+        })
     }
 
     fn connect_dav(&self, endpoint: Url, progress: &mut Progress<'_>) -> io::Result<Transport> {
@@ -236,7 +253,7 @@ impl Backend for Remote {
     fn list(&self, path: &Path, progress: &mut Progress<'_>) -> io::Result<Vec<Entry>> {
         let path = relative_path(path)?;
         match &self.0 {
-            Transport::Sftp { client, root } => {
+            Transport::Sftp { client, root, .. } => {
                 progress(0, None)?;
                 let path = sftp_canonical(client, root, &path)?;
                 let mut dir = client.opendir(path).map_err(ssh_error)?;
@@ -307,6 +324,7 @@ impl Backend for Remote {
 }
 
 impl Remote {
+    /// Download one file to a new local path.
     pub fn download(
         &self,
         source: &Path,
@@ -317,38 +335,16 @@ impl Remote {
         if destination.symlink_metadata().is_ok() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        progress(0, None)?;
-        let parent = destination
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let mut temporary = NamedTempFile::new_in(parent)?;
-        match &self.0 {
-            Transport::Sftp { client, root } => {
-                let source = sftp_canonical(client, root, &source)?;
-                let mut file = client.open(&source).map_err(ssh_error)?;
-                let stat = file.stat().map_err(ssh_error)?;
-                if !stat.is_file() {
-                    return Err(invalid("remote source is not a regular file"));
-                }
-                copy_progress(&mut file, &mut temporary, stat.size, progress)?;
-            }
-            Transport::Dav(dav) => {
-                let mut response = send(
-                    dav.request(Method::GET, dav.url(&source, false)),
-                    Some(StatusCode::OK),
-                )?;
-                let total = response.content_length();
-                copy_progress(&mut response, &mut temporary, total, progress)?;
-            }
-        }
-        temporary.as_file().sync_all()?;
-        temporary
-            .persist_noclobber(destination)
-            .map_err(|error| error.error)?;
-        Ok(())
+        copy_one(
+            Side::Remote(self),
+            &source,
+            Side::Local,
+            destination,
+            progress,
+        )
     }
 
+    /// Upload one local file to a new remote path.
     pub fn upload(
         &self,
         source: &Path,
@@ -359,54 +355,103 @@ impl Remote {
         if !source.metadata()?.is_file() {
             return Err(invalid("upload source is not a regular file"));
         }
-        let mut source = File::open(source)?;
-        let metadata = source.metadata()?;
-        if !metadata.is_file() {
-            return Err(invalid("upload source is not a regular file"));
-        }
-        let size = metadata.len();
-        progress(0, Some(size))?;
-        let temporary = destination.with_file_name(format!(
-            ".cortexio-upload-{:016x}",
-            RandomState::new().build_hasher().finish()
-        ));
-        match &self.0 {
-            Transport::Sftp { client, root } => {
-                let destination = sftp_target(client, root, &destination)?;
-                let temp = destination.with_file_name(temporary.file_name().unwrap());
-                let mut file = client
-                    .open_mode(
-                        &temp,
-                        OpenFlags::WRITE | OpenFlags::EXCLUSIVE,
-                        0o600,
-                        OpenType::File,
-                    )
-                    .map_err(ssh_error)?;
-                let copied = copy_progress(&mut source, &mut file, Some(size), progress);
-                let closed = file.close().map_err(ssh_error);
-                let result = copied
-                    .and(closed)
-                    .and_then(|_| sftp_rename(client, &temp, &destination));
-                if result.is_err() {
-                    let _ = client.unlink(&temp);
+        copy_one(
+            Side::Local,
+            source,
+            Side::Remote(self),
+            &destination,
+            progress,
+        )
+    }
+
+    /// Whether `write_part` can continue an existing part at its length.
+    pub fn appends(&self) -> bool {
+        matches!(self.0, Transport::Sftp { .. })
+    }
+
+    /// Pass a reader positioned at `offset` of a remote file to `read`. Returns `offset`
+    /// plus the count that `read` returns.
+    pub fn read_from(
+        &self,
+        path: &Path,
+        offset: u64,
+        read: &mut dyn FnMut(&mut dyn Read) -> io::Result<u64>,
+    ) -> io::Result<u64> {
+        let path = mutation_path(path)?;
+        let count = match &self.0 {
+            Transport::Sftp {
+                client,
+                root,
+                session,
+            } => {
+                let path = sftp_canonical(client, root, &path)?;
+                let mut file = client.open(&path).map_err(ssh_error)?;
+                if !file.stat().map_err(ssh_error)?.is_file() {
+                    return Err(invalid("remote source is not a regular file"));
                 }
-                result
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|error| ssh_io(session, error))?;
+                read(&mut file).map_err(|error| ssh_io(session, error))?
             }
             Transport::Dav(dav) => {
-                let temp = dav.url(&temporary, false);
+                let mut request = dav.request(Method::GET, dav.url(&path, false));
+                if offset > 0 {
+                    request = request.header("Range", format!("bytes={offset}-"));
+                }
+                let mut response = send(request, None)?;
+                if offset > 0 && response.status() != StatusCode::PARTIAL_CONTENT {
+                    // The server ignored the range; skip the bytes already transferred.
+                    let skipped = io::copy(&mut (&mut response).take(offset), &mut io::sink())?;
+                    if skipped != offset {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                }
+                read(&mut response)?
+            }
+        };
+        Ok(offset + count)
+    }
+
+    /// Write `input` into the part file `part` from `offset`. Offset 0 creates the part
+    /// exclusively. Returns the bytes written.
+    pub fn write_part(&self, part: &Path, offset: u64, input: &mut dyn Read) -> io::Result<u64> {
+        let part = mutation_path(part)?;
+        match &self.0 {
+            Transport::Sftp {
+                client,
+                root,
+                session,
+            } => {
+                let part = sftp_target(client, root, &part)?;
+                let flags = if offset == 0 {
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE
+                } else {
+                    OpenFlags::WRITE
+                };
+                let mut file = client
+                    .open_mode(&part, flags, 0o600, OpenType::File)
+                    .map_err(ssh_error)?;
+                if file.stat().map_err(ssh_error)?.size != Some(offset) {
+                    return Err(invalid("the partial remote file has an unexpected size"));
+                }
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|error| ssh_io(session, error))?;
+                let count = io::copy(input, &mut file).map_err(|error| ssh_io(session, error))?;
+                file.close().map_err(ssh_error)?;
+                Ok(count)
+            }
+            Transport::Dav(dav) => {
+                if offset != 0 {
+                    return Err(invalid("WebDAV uploads cannot be continued"));
+                }
+                let url = dav.url(&part, false);
                 send(
-                    dav.request(Method::PUT, temp.clone())
+                    dav.request(Method::PUT, url.clone())
                         .header("If-None-Match", "*")
                         .body(""),
                     Some(StatusCode::CREATED),
                 )?;
-                let request = dav.request(Method::PUT, temp.clone());
-                let result = dav_upload(request, source, size, progress)
-                    .and_then(|_| dav.rename(&temporary, &destination));
-                if result.is_err() {
-                    let _ = dav.delete(temp);
-                }
-                result
+                dav_upload(dav.request(Method::PUT, url), input)
             }
         }
     }
@@ -414,7 +459,7 @@ impl Remote {
     pub fn mkdir(&self, path: &Path) -> io::Result<()> {
         let path = mutation_path(path)?;
         match &self.0 {
-            Transport::Sftp { client, root } => {
+            Transport::Sftp { client, root, .. } => {
                 let path = sftp_target(client, root, &path)?;
                 client.mkdir(&path, 0o755).map_err(ssh_error)
             }
@@ -433,7 +478,7 @@ impl Remote {
         let from = mutation_path(from)?;
         let to = mutation_path(to)?;
         match &self.0 {
-            Transport::Sftp { client, root } => {
+            Transport::Sftp { client, root, .. } => {
                 let from = sftp_target(client, root, &from)?;
                 let to = sftp_target(client, root, &to)?;
                 sftp_rename(client, &from, &to)
@@ -445,7 +490,7 @@ impl Remote {
     pub fn delete(&self, path: &Path) -> io::Result<()> {
         let path = mutation_path(path)?;
         match &self.0 {
-            Transport::Sftp { client, root } => {
+            Transport::Sftp { client, root, .. } => {
                 let target = sftp_target(client, root, &path)?;
                 if client.lstat(&target).map_err(ssh_error)?.is_dir() {
                     client.rmdir(&target).map_err(ssh_error)
@@ -534,6 +579,29 @@ impl Dav {
     fn delete(&self, url: Url) -> io::Result<()> {
         send(self.request(Method::DELETE, url), None).map(drop)
     }
+}
+
+/// Copy one file to the new path `target` through the transfer engine.
+fn copy_one(
+    from: Side<'_>,
+    source: &Path,
+    to: Side<'_>,
+    target: &Path,
+    progress: &mut Progress<'_>,
+) -> io::Result<()> {
+    let entry = match from {
+        Side::Local => crate::local::Local.metadata(source, &mut |_, _| Ok(()))?,
+        Side::Remote(remote) => remote.metadata(source, &mut |_, _| Ok(()))?,
+    };
+    if entry.directory || entry.symlink {
+        return Err(invalid("the source is not a regular file"));
+    }
+    progress(0, entry.size)?;
+    let total = entry.size;
+    let mut state = transfer::State::default();
+    let mut report = |done, _| progress(done, total);
+    transfer::copy_as(from, to, source, &entry, target, &mut state, &mut report)
+        .inspect_err(|_| transfer::discard(to, &mut state))
 }
 
 fn relative_path(path: &Path) -> io::Result<PathBuf> {
@@ -681,22 +749,50 @@ fn sftp_rename(client: &Sftp, from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn ssh_error(error: ssh2::Error) -> io::Error {
-    let kind = match error.code() {
+    io::Error::new(ssh_kind(error.code()), error)
+}
+
+/// The reader and writer of ssh2 files keep only the message of an error; the session still
+/// knows its code, which tells a lost connection apart from other failures.
+fn ssh_io(session: &Session, error: io::Error) -> io::Error {
+    if error.kind() != io::ErrorKind::Other {
+        return error;
+    }
+    match ssh2::Error::last_session_error(session) {
+        Some(last) => io::Error::new(ssh_kind(last.code()), error.to_string()),
+        None => error,
+    }
+}
+
+fn ssh_kind(code: ErrorCode) -> io::ErrorKind {
+    match code {
         ErrorCode::SFTP(2 | 10) => io::ErrorKind::NotFound,
         ErrorCode::SFTP(3) => io::ErrorKind::PermissionDenied,
         ErrorCode::SFTP(11) => io::ErrorKind::AlreadyExists,
         ErrorCode::Session(-9 | -30) => io::ErrorKind::TimedOut,
+        // Socket send, disconnect and receive failures.
+        ErrorCode::Session(-7 | -13 | -43) => io::ErrorKind::ConnectionReset,
         _ => io::ErrorKind::Other,
-    };
-    io::Error::new(kind, error)
+    }
 }
 
 fn http_error(error: reqwest::Error) -> io::Error {
-    let kind = if error.is_timeout() {
+    // Keep the kind of an underlying socket failure, so that a dropped connection can be
+    // resumed while TLS and protocol failures cannot.
+    let mut kind = if error.is_timeout() {
         io::ErrorKind::TimedOut
     } else {
         io::ErrorKind::Other
     };
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        if let Some(cause) = cause.downcast_ref::<io::Error>()
+            && transfer::is_network(cause)
+        {
+            kind = cause.kind();
+        }
+        source = cause.source();
+    }
     io::Error::new(kind, error.without_url())
 }
 
@@ -747,59 +843,59 @@ fn copy_progress(
     progress(copied, total)
 }
 
-struct UploadBody {
-    file: File,
-    progress: SyncSender<u64>,
+/// A request body fed with chunks from another thread, so that a borrowed reader can be
+/// uploaded by the blocking client.
+struct ChannelBody {
+    chunks: Receiver<Vec<u8>>,
+    current: io::Cursor<Vec<u8>>,
 }
 
-impl Read for UploadBody {
+impl Read for ChannelBody {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let bytes = self.file.read(buffer)?;
-        self.progress
-            .send(bytes as u64)
-            .map_err(|_| io::Error::other("upload cancelled"))?;
-        Ok(bytes)
+        loop {
+            let count = self.current.read(buffer)?;
+            if count > 0 || buffer.is_empty() {
+                return Ok(count);
+            }
+            match self.chunks.recv() {
+                Ok(chunk) => self.current = io::Cursor::new(chunk),
+                Err(_) => return Ok(0),
+            }
+        }
     }
 }
 
-fn dav_upload(
-    request: RequestBuilder,
-    source: File,
-    size: u64,
-    progress: &mut Progress<'_>,
-) -> io::Result<()> {
-    let (sender, receiver) = sync_channel(0);
-    let request = request.body(Body::sized(
-        UploadBody {
-            file: source,
-            progress: sender,
-        },
-        size,
-    ));
+fn dav_upload(request: RequestBuilder, input: &mut dyn Read) -> io::Result<u64> {
+    let (sender, chunks) = sync_channel::<Vec<u8>>(4);
+    let request = request.body(Body::new(ChannelBody {
+        chunks,
+        current: io::Cursor::new(Vec::new()),
+    }));
     thread::scope(move |scope| {
         let worker =
             thread::Builder::new().spawn_scoped(scope, move || send(request, None).map(drop))?;
-        let result: io::Result<u64> = (|| {
-            let mut uploaded = 0;
-            for bytes in &receiver {
-                uploaded += bytes;
-                progress(uploaded, Some(size))?;
+        let fed: io::Result<u64> = (|| {
+            let mut total = 0;
+            loop {
+                let mut chunk = vec![0; 64 * 1024];
+                let count = input.read(&mut chunk)?;
+                if count == 0 {
+                    return Ok(total);
+                }
+                chunk.truncate(count);
+                total += count as u64;
+                if sender.send(chunk).is_err() {
+                    return Ok(total);
+                }
             }
-            Ok(uploaded)
         })();
-        drop(receiver);
+        drop(sender);
         let outcome = worker
             .join()
             .map_err(|_| io::Error::other("WebDAV upload worker failed"))?;
-        let uploaded = result?;
+        let total = fed?;
         outcome?;
-        if uploaded != size {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "file size changed during upload",
-            ));
-        }
-        progress(uploaded, Some(size))
+        Ok(total)
     })
 }
 
