@@ -113,6 +113,13 @@ public:
         // Leave cores to the interface and the file workers on small machines.
         m_pool.setMaxThreadCount(std::clamp(QThread::idealThreadCount() / 2, 1, 4));
     }
+    // At shutdown, drop requests that have not started instead of running them for responses
+    // the engine is tearing down.
+    ~ThumbnailProvider() override
+    {
+        m_pool.clear();
+        m_pool.waitForDone();
+    }
     // The id is the hex-encoded path bytes, a slash and the modification time that keeps the
     // in-memory image cache from serving an edited file's old thumbnail.
     QQuickImageResponse *requestImageResponse(const QString &id, const QSize &requested) override
