@@ -13,7 +13,7 @@ jobs:
       - name: Install build dependencies
         run: >-
           pacman -Syu --noconfirm --needed git rust pkgconf qt6-base qt6-declarative qt6-svg breeze-icons
-          hicolor-icon-theme libssh2 openssl xz zlib zstd ca-certificates desktop-file-utils cargo-audit
+          hicolor-icon-theme libssh2 openssl xz zlib zstd smbclient ca-certificates desktop-file-utils cargo-audit
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

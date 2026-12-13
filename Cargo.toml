@@ -30,6 +30,7 @@ zstd = { version = "0.13", features = ["zstdmt"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate", "aes-crypto"] }
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["aes256", "compress", "bzip2", "deflate", "ppmd"] }
 ssh2 = "0.9"
+pavao = "0.3"
 suppaftp = { version = "13.1", default-features = false, features = ["rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"

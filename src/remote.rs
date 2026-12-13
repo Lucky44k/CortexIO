@@ -1,5 +1,6 @@
 use crate::{
     ftp::Ftp,
+    smb::Smb,
     transfer::{self, Side},
     vfs::{Backend, Capabilities, Entry, Progress, invalid},
 };
@@ -55,6 +56,7 @@ enum Transport {
     },
     Dav(Dav),
     Ftp(Ftp),
+    Smb(Smb),
 }
 
 struct Dav {
@@ -71,6 +73,7 @@ impl Connection {
         let transport = match endpoint.scheme() {
             "sftp" => self.connect_sftp(endpoint),
             "ftp" | "ftps" => self.connect_ftp(endpoint),
+            "smb" => self.connect_smb(endpoint),
             _ => self.connect_dav(endpoint, progress),
         }
         .map_err(|error| {
@@ -120,7 +123,7 @@ impl Connection {
         let endpoint =
             Url::parse(&self.endpoint).map_err(|_| invalid("invalid remote endpoint"))?;
         // Plain ftp:// sends the password in clear text; the interface asks for confirmation.
-        if !matches!(endpoint.scheme(), "sftp" | "https" | "ftps" | "ftp")
+        if !matches!(endpoint.scheme(), "sftp" | "https" | "ftps" | "ftp" | "smb")
             || endpoint.host_str().is_none_or(str::is_empty)
             || !endpoint.username().is_empty()
             || endpoint.password().is_some()
@@ -128,13 +131,13 @@ impl Connection {
             || endpoint.fragment().is_some()
         {
             return Err(invalid(
-                "use an sftp://, https://, ftps:// or ftp:// endpoint without credentials, query, or fragment",
+                "use an sftp://, https://, ftps://, ftp:// or smb:// endpoint without credentials, query, or fragment",
             ));
         }
         url_components(&endpoint)?;
         if self.username.chars().any(char::is_control)
             || (endpoint.scheme() == "sftp" && self.username.is_empty())
-            || (matches!(endpoint.scheme(), "https" | "ftp" | "ftps")
+            || (matches!(endpoint.scheme(), "https" | "ftp" | "ftps" | "smb")
                 && self.username.contains(':'))
         {
             return Err(invalid("invalid remote username"));
@@ -250,6 +253,31 @@ impl Connection {
         Ok(Transport::Ftp(ftp))
     }
 
+    fn connect_smb(&self, endpoint: Url) -> io::Result<Transport> {
+        let host = endpoint.host_str().expect("validated host");
+        let mut names = url_components(&endpoint)?
+            .into_iter()
+            .map(|name| {
+                name.into_string()
+                    .map_err(|_| invalid("SMB paths must be UTF-8"))
+            })
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter();
+        let share = names
+            .next()
+            .ok_or_else(|| invalid("an smb:// endpoint needs a share, like smb://host/share"))?;
+        let base = format!("/{}", names.collect::<Vec<_>>().join("/"));
+        let smb = Smb::connect(
+            host,
+            &share,
+            base,
+            &self.username,
+            self.password(&endpoint)?.as_deref(),
+            IO_TIMEOUT,
+        )?;
+        Ok(Transport::Smb(smb))
+    }
+
     fn connect_dav(&self, endpoint: Url, progress: &mut Progress<'_>) -> io::Result<Transport> {
         let client = Client::builder()
             .https_only(true)
@@ -316,6 +344,10 @@ impl Backend for Remote {
             Transport::Ftp(ftp) => {
                 progress(0, None)?;
                 ftp.list(&ftp_path(&path)?)
+            }
+            Transport::Smb(smb) => {
+                progress(0, None)?;
+                smb.list(&ftp_path(&path)?)
             }
             Transport::Dav(dav) => {
                 dav.propfind(&dav.url(&path, true), "1", progress)
@@ -402,7 +434,16 @@ impl Remote {
 
     /// Whether `write_part` can continue an existing part at its length.
     pub fn appends(&self) -> bool {
-        matches!(self.0, Transport::Sftp { .. } | Transport::Ftp(_))
+        matches!(
+            self.0,
+            Transport::Sftp { .. } | Transport::Ftp(_) | Transport::Smb(_)
+        )
+    }
+
+    /// Whether files are written under a hidden name and renamed without replacing. SMB
+    /// renames delete an existing target, so its files are created exclusively instead.
+    pub fn stages(&self) -> bool {
+        !matches!(self.0, Transport::Smb(_))
     }
 
     /// Pass a reader positioned at `offset` of a remote file to `read`. Returns `offset`
@@ -445,6 +486,7 @@ impl Remote {
                 read(&mut response)?
             }
             Transport::Ftp(ftp) => ftp.read_from(&ftp_path(&path)?, offset, read)?,
+            Transport::Smb(smb) => smb.read_from(&ftp_path(&path)?, offset, read)?,
         };
         Ok(offset + count)
     }
@@ -491,6 +533,7 @@ impl Remote {
                 dav_upload(dav.request(Method::PUT, url), input)
             }
             Transport::Ftp(ftp) => ftp.write_part(&ftp_path(&part)?, offset, input),
+            Transport::Smb(smb) => smb.write_part(&ftp_path(&part)?, offset, input),
         }
     }
 
@@ -510,6 +553,7 @@ impl Remote {
             )
             .map(drop),
             Transport::Ftp(ftp) => ftp.mkdir(&ftp_path(&path)?),
+            Transport::Smb(smb) => smb.mkdir(&ftp_path(&path)?),
         }
     }
 
@@ -523,13 +567,18 @@ impl Remote {
                 sftp_rename(client, &from, &to)
             }
             Transport::Dav(dav) => dav.rename(&from, &to),
-            Transport::Ftp(ftp) => {
+            Transport::Ftp(_) | Transport::Smb(_) => {
                 let exists = match Backend::metadata(self, &to, &mut |_, _| Ok(())) {
                     Ok(_) => true,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                     Err(error) => return Err(error),
                 };
-                ftp.rename(&ftp_path(&from)?, &ftp_path(&to)?, exists)
+                let (from, to) = (ftp_path(&from)?, ftp_path(&to)?);
+                match &self.0 {
+                    Transport::Ftp(ftp) => ftp.rename(&from, &to, exists),
+                    Transport::Smb(smb) => smb.rename(&from, &to, exists),
+                    _ => unreachable!(),
+                }
             }
         }
     }
@@ -546,9 +595,14 @@ impl Remote {
                 }
             }
             Transport::Dav(dav) => dav.delete(dav.url(&path, false)),
-            Transport::Ftp(ftp) => {
+            Transport::Ftp(_) | Transport::Smb(_) => {
                 let directory = Backend::metadata(self, &path, &mut |_, _| Ok(()))?.directory;
-                ftp.delete(&ftp_path(&path)?, directory)
+                let path = ftp_path(&path)?;
+                match &self.0 {
+                    Transport::Ftp(ftp) => ftp.delete(&path, directory),
+                    Transport::Smb(smb) => smb.delete(&path, directory),
+                    _ => unreachable!(),
+                }
             }
         }
     }
@@ -655,7 +709,7 @@ fn copy_one(
         .inspect_err(|_| transfer::discard(to, &mut state))
 }
 
-/// A relative path as FTP text; FTP names must be UTF-8.
+/// A relative path as text for FTP and SMB, whose names must be UTF-8.
 fn ftp_path(path: &Path) -> io::Result<String> {
     let parts = path
         .iter()

@@ -401,6 +401,8 @@ pub struct Listing {
     pub entries: Arc<Vec<Entry>>,
     pub order: Vec<usize>,
     pub trash: Vec<trash::TrashItem>,
+    /// When the remote server was unreachable: the time the shown listing was saved.
+    pub offline: Option<SystemTime>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -496,7 +498,12 @@ impl Reader {
         };
         let key = (location.clone(), metadata, local.clone());
         let mut trashed = Vec::new();
-        let entries = if let Some(entries) = self.cache.get(&key) {
+        let mut offline = None;
+        let entries = if let Some(entries) = self
+            .cache
+            .get(&key)
+            .filter(|_| remote.is_some() || !matches!(location, Location::Remote { .. }))
+        {
             entries
         } else {
             let entries = match location {
@@ -522,9 +529,41 @@ impl Reader {
                         listing
                     }
                 }
-                Location::Remote { path, .. } => remote
-                    .ok_or_else(|| invalid("Connect before browsing"))?
-                    .list(path, progress)?,
+                Location::Remote { connection, path } => {
+                    let saved = settings
+                        .connections
+                        .iter()
+                        .find(|item| &item.name == connection);
+                    match (remote, saved) {
+                        (Some(remote), saved) => match (remote.list(path, progress), saved) {
+                            (Ok(entries), saved) => {
+                                if let Some(saved) = saved {
+                                    // Offline copies are a convenience; a failed save is no error.
+                                    let _ = crate::offline::save_listing(saved, path, &entries);
+                                }
+                                entries
+                            }
+                            // The connection dropped after it was made; show the saved copy.
+                            (Err(error), Some(saved))
+                                if crate::transfer::is_network(&error)
+                                    || error.kind() == io::ErrorKind::ConnectionRefused =>
+                            {
+                                let (time, entries) =
+                                    crate::offline::saved_listing(saved, path)?.ok_or(error)?;
+                                offline = Some(time);
+                                entries
+                            }
+                            (Err(error), _) => return Err(error),
+                        },
+                        (None, Some(saved)) => {
+                            let (time, entries) = crate::offline::saved_listing(saved, path)?
+                                .ok_or_else(|| invalid("This folder was not visited online yet"))?;
+                            offline = Some(time);
+                            entries
+                        }
+                        (None, None) => return Err(invalid("Connect before browsing")),
+                    }
+                }
                 Location::Network => settings
                     .connections
                     .iter()
@@ -555,10 +594,12 @@ impl Reader {
                 }
             };
             let entries = Arc::new(entries);
-            if !matches!(
-                location,
-                Location::Network | Location::Trash | Location::Archive { .. }
-            ) {
+            if offline.is_none()
+                && !matches!(
+                    location,
+                    Location::Network | Location::Trash | Location::Archive { .. }
+                )
+            {
                 let weight = entries.capacity() * std::mem::size_of::<Entry>()
                     + entries
                         .iter()
@@ -613,6 +654,7 @@ impl Reader {
             entries,
             order,
             trash: trashed,
+            offline,
         })
     }
 }

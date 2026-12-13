@@ -5,6 +5,9 @@
 - Archive submenu in the item menu: compress the selection, extract archives here or into a named folder.
 - 7Z browsing, creation and extraction. AES-256 encryption for new 7Z (including names) and ZIP archives; extraction of encrypted 7Z and ZIP archives with a password prompt.
 - Multithreaded compression for 7Z, TAR.GZ and TAR.ZST.
+- FTP/FTPS and SMB connections; copy and paste between local folders and connections, including server to server.
+- Folder transfers with Resume and Discard after a lost connection.
+- Offline listings for visited network folders and read-only offline copies.
 - Explorer/Dolphin-style interface using the system color palette, with an icon size slider.
 
 ## 0.1.0

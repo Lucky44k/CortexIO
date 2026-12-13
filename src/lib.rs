@@ -2,7 +2,9 @@ pub mod archive;
 pub mod cache;
 mod ftp;
 pub mod local;
+pub(crate) mod offline;
 pub mod remote;
+mod smb;
 pub mod transfer;
 pub mod vfs;
 

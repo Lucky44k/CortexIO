@@ -625,7 +625,7 @@ ApplicationWindow {
                     text: "Paste (Ctrl+V)"
                     icon.name: "edit-paste"
                     display: AbstractButton.IconOnly
-                    enabled: window.capabilities.local
+                    enabled: window.capabilities.local || window.capabilities.remote
                     onClicked: browser.action("paste", "")
                 }
                 Tool {
@@ -1348,7 +1348,7 @@ ApplicationWindow {
         }
         MenuItem {
             text: "Paste"
-            enabled: window.capabilities.local
+            enabled: window.capabilities.local || window.capabilities.remote
             onTriggered: browser.action("paste", "")
         }
         MenuItem {
@@ -1427,6 +1427,20 @@ ApplicationWindow {
                 text: modelData.label
                 onTriggered: browser.action("plugin-run", modelData.id)
             }
+        }
+        MenuItem {
+            text: "Make available offline"
+            visible: window.capabilities.remote === true
+            height: visible ? implicitHeight : 0
+            enabled: window.hasSelection
+            onTriggered: browser.action("pin-offline", "")
+        }
+        MenuItem {
+            text: "Remove offline copy"
+            visible: window.capabilities.remote === true
+            height: visible ? implicitHeight : 0
+            enabled: window.hasSelection
+            onTriggered: browser.action("unpin-offline", "")
         }
         MenuItem {
             text: "Properties"
@@ -1838,7 +1852,7 @@ ApplicationWindow {
             TextField {
                 id: endpoint
                 Layout.fillWidth: true
-                placeholderText: "sftp://host, ftps://host, https://host/webdav/"
+                placeholderText: "sftp://host, ftps://host, smb://host/share, https://host/webdav/"
                 Accessible.name: "Endpoint"
             }
             LabelText {

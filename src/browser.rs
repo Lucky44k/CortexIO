@@ -104,6 +104,7 @@ use crate::desktop::{self, Latest, Listing, LocalDirectory, Plugin, Reader, Sett
 use crate::{
     archive::{self, Archive, Format},
     local::{self, Conflict},
+    offline,
     remote::{Connection, Remote},
     transfer,
     vfs::{Backend, Entry, Location, Progress, invalid},
@@ -159,6 +160,22 @@ fn qlist(items: impl IntoIterator<Item = String>) -> QStringList {
         list.append(QString::from(item.as_str()));
     }
     list
+}
+
+/// A local date and time like `2026-12-13 16:58`.
+fn date_text(time: std::time::SystemTime) -> Option<String> {
+    let secs = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let zone = cxx_qt_lib::QTimeZone::system_time_zone();
+    let date =
+        cxx_qt_lib::QDateTime::from_secs_since_epoch(i64::try_from(secs).ok()?, zone.as_ref()?);
+    Some(
+        date.format_enum(cxx_qt_lib::DateFormat::ISODate)
+            .to_string()
+            .replace('T', " ")
+            .chars()
+            .take(16)
+            .collect(),
+    )
 }
 
 fn canceled(flag: &AtomicBool) -> io::Result<()> {
@@ -287,6 +304,9 @@ pub struct BrowserState {
     transfer: Option<PendingTransfer>,
     /// Whether the running operation belongs to `transfer`.
     transfer_finishing: bool,
+    /// Remote items copied to the clipboard: the clipboard contents written for them, the
+    /// connection and the paths. Used while the clipboard still holds those contents.
+    remote_clipboard: Option<(QStringList, String, Vec<PathBuf>)>,
     cut: Option<(QStringList, LocalDirectory, Vec<SelectedFile>)>,
     pending_cut: Option<QStringList>,
     dirty: bool,
@@ -376,22 +396,7 @@ impl ffi::Browser {
             3 => q(&entry
                 .modified
                 .or_else(|| metadata.and_then(|m| m.1))
-                .and_then(|time| {
-                    let secs = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-                    let zone = cxx_qt_lib::QTimeZone::system_time_zone();
-                    let date = cxx_qt_lib::QDateTime::from_secs_since_epoch(
-                        i64::try_from(secs).ok()?,
-                        zone.as_ref()?,
-                    );
-                    Some(
-                        date.format_enum(cxx_qt_lib::DateFormat::ISODate)
-                            .to_string()
-                            .replace('T', " ")
-                            .chars()
-                            .take(16)
-                            .collect::<String>(),
-                    )
-                })
+                .and_then(date_text)
                 .unwrap_or_default()),
             4 => QVariant::from(&entry.directory),
             5 => QVariant::from(&self.selected.get(row as usize).copied().unwrap_or(false)),
@@ -774,16 +779,32 @@ impl ffi::Browser {
         }
         match result {
             Ok((listing, session)) => {
-                if let (Location::Remote { connection, .. }, Some(session)) = (&location, session) {
-                    self.as_mut()
-                        .rust_mut()
-                        .sessions
-                        .insert(connection.clone(), session);
+                let offline = listing.offline;
+                if let Location::Remote { connection, .. } = &location {
+                    match (offline, session) {
+                        // A session that could not list is dead; reconnect on the next visit.
+                        (Some(_), _) => {
+                            self.as_mut().rust_mut().sessions.remove(connection);
+                        }
+                        (None, Some(session)) => {
+                            self.as_mut()
+                                .rust_mut()
+                                .sessions
+                                .insert(connection.clone(), session);
+                        }
+                        (None, None) => {}
+                    }
                 }
                 self.as_mut().rust_mut().displayed = Some(location);
                 self.as_mut().reset_rows(Some(listing));
                 crate::measure("listing-ready");
                 self.as_mut().publish_location();
+                if let Some(saved) = offline {
+                    let when = date_text(saved).unwrap_or_default();
+                    self.as_mut().set_error(QString::from(
+                        format!("Offline: the server is unreachable. This folder is shown as of {when} and cannot be changed.").as_str(),
+                    ));
+                }
                 if self.operation.is_none() {
                     self.set_status(QString::default());
                 }
@@ -956,7 +977,26 @@ impl ffi::Browser {
                 self.go(next);
             }
             Location::Archive { .. } => return Err(invalid("Extract this file before opening it")),
-            Location::Remote { .. } => return Err(invalid("Download this file before opening it")),
+            Location::Remote { connection, path } => {
+                // Files made available offline open from their read-only copy.
+                let file = offline::pinned(&self.connection(connection)?, &path.join(name))?;
+                if !file.is_file() {
+                    return Err(invalid(
+                        "Download this file or make it available offline before opening it",
+                    ));
+                }
+                self.run(
+                    "Opening file",
+                    Box::new(move |_| {
+                        desktop::command(
+                            Command::new("gio")
+                                .arg("open")
+                                .arg(desktop::file_url(&file)),
+                        )?;
+                        Ok(JobResult::default())
+                    }),
+                )?;
+            }
             Location::Trash => return Err(invalid("Restore this item before opening it")),
         }
         Ok(())
@@ -1129,7 +1169,24 @@ fn process_read(reader: &mut Reader, job: ReadJob, qt: &cxx_qt::CxxQtThread<ffi:
                 .iter()
                 .find(|item| &item.name == connection)
                 .ok_or_else(|| invalid("Saved connection was not found"))?;
-            session = Some(Arc::new(config.connect(&mut progress)?));
+            match config.connect(&mut progress) {
+                Ok(remote) => session = Some(Arc::new(remote)),
+                // Wrong credentials must be fixed, not hidden behind an offline copy.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    let list = reader
+                        .read(&location, None, &settings, &query, true, &mut progress)
+                        .map_err(|_| error)?;
+                    return Ok((list, None));
+                }
+            }
         }
         let list = reader.read(
             &location,
@@ -1386,6 +1443,40 @@ impl ffi::Browser {
                 self.as_mut().rust_mut().selected.fill(select);
                 self.selection_changed(0, end - 1, if select { end } else { 0 });
             }
+            "copy" | "cut" if matches!(self.displayed, Some(Location::Remote { .. })) => {
+                if action == "cut" {
+                    return Err(invalid(
+                        "Moving from network locations is not supported; copy instead",
+                    ));
+                }
+                let Some(Location::Remote { connection, path }) = self.displayed.clone() else {
+                    unreachable!()
+                };
+                let paths = self
+                    .selected_names()
+                    .iter()
+                    .map(|name| path.join(name))
+                    .collect::<Vec<_>>();
+                if paths.is_empty() {
+                    return Ok(());
+                }
+                let addresses = qlist(paths.iter().map(|path| {
+                    desktop::address(&Location::Remote {
+                        connection: connection.clone(),
+                        path: path.clone(),
+                    })
+                }));
+                ffi::write_clipboard(&addresses, false);
+                self.as_mut().rust_mut().remote_clipboard =
+                    Some((ffi::read_clipboard(), connection, paths));
+                self.set_status(QString::from("Copied to clipboard"));
+            }
+            "paste"
+                if !matches!(self.path(), Location::Local(_))
+                    || self.clipboard_remote().is_some() =>
+            {
+                self.paste_between_locations()?;
+            }
             "copy" | "cut" => {
                 if self.selection_count > 0 && matches!(self.displayed, Some(Location::Local(_))) {
                     let urls = self.drag_urls();
@@ -1582,6 +1673,10 @@ impl ffi::Browser {
                 if let Location::Remote { connection, .. } = location {
                     self.as_mut().rust_mut().sessions.remove(&connection);
                     if action == "forget-connection" {
+                        if let Ok(config) = self.connection(&connection) {
+                            // Saved listings and offline copies belong to the connection.
+                            offline::forget(&config)?;
+                        }
                         self.as_mut()
                             .rust_mut()
                             .preferences
@@ -1716,6 +1811,54 @@ impl ffi::Browser {
                 })
             }),
         )
+    }
+
+    /// The remote items on the clipboard, if it still holds what CortexIO wrote for them.
+    fn clipboard_remote(&self) -> Option<(String, Vec<PathBuf>)> {
+        let (written, connection, paths) = self.remote_clipboard.as_ref()?;
+        (written == &ffi::read_clipboard()).then(|| (connection.clone(), paths.clone()))
+    }
+
+    /// Paste where a remote location is the source or the destination.
+    fn paste_between_locations(self: Pin<&mut Self>) -> io::Result<()> {
+        let (from, sources) = match self.clipboard_remote() {
+            Some((connection, paths)) => (Endpoint::Remote(self.connection(&connection)?), paths),
+            None => {
+                let clipboard = ffi::read_clipboard();
+                if clipboard
+                    .iter()
+                    .next()
+                    .is_some_and(|text| text.to_string() == "cut")
+                {
+                    return Err(invalid(
+                        "Moving into network locations is not supported; copy instead",
+                    ));
+                }
+                let files = clipboard
+                    .iter()
+                    .skip(1)
+                    .map(|url| local_url(&url.to_string()))
+                    .collect::<io::Result<Vec<_>>>()?;
+                (Endpoint::Local, files)
+            }
+        };
+        if sources.is_empty() {
+            return Err(invalid("The clipboard has no files"));
+        }
+        let (to, destination) = match self.path().clone() {
+            Location::Local(_) => (Endpoint::Local, self.local_snapshot()?.path.clone()),
+            Location::Remote { connection, path } => {
+                (Endpoint::Remote(self.connection(&connection)?), path)
+            }
+            _ => return Err(invalid("Paste into a local folder or a network location")),
+        };
+        self.start_transfer(PendingTransfer {
+            from,
+            to,
+            sources,
+            destination,
+            state: Arc::default(),
+        })
     }
 
     fn connection(&self, name: &str) -> io::Result<Connection> {
@@ -2164,11 +2307,12 @@ impl ffi::Browser {
         connection: &str,
         parent: PathBuf,
     ) -> io::Result<()> {
-        let remote = self
-            .sessions
-            .get(connection)
-            .cloned()
-            .ok_or_else(|| invalid("Connect before modifying remote files"))?;
+        let session = self.sessions.get(connection).cloned();
+        let connected = || {
+            session
+                .clone()
+                .ok_or_else(|| invalid("Connect before modifying remote files"))
+        };
         let paths = self
             .selected_names()
             .iter()
@@ -2177,6 +2321,7 @@ impl ffi::Browser {
         match action {
             "properties" => self.entry_details(),
             "mkdir" => {
+                let remote = connected()?;
                 let target = local::child(&parent, OsStr::new(arg))?;
                 self.run(
                     "Creating remote folder",
@@ -2187,6 +2332,7 @@ impl ffi::Browser {
                 )
             }
             "rename" => {
+                let remote = connected()?;
                 let [source] = paths.as_slice() else {
                     return Err(invalid("Select one remote item"));
                 };
@@ -2204,6 +2350,7 @@ impl ffi::Browser {
                 )
             }
             "delete" => {
+                let remote = connected()?;
                 if paths.is_empty() {
                     return Err(invalid("Select remote items first"));
                 }
@@ -2245,6 +2392,72 @@ impl ffi::Browser {
                     state: Arc::default(),
                 };
                 self.start_transfer(pending)
+            }
+            "pin-offline" => {
+                if paths.is_empty() {
+                    return Err(invalid("Select remote items first"));
+                }
+                let config = self.connection(connection)?;
+                self.run(
+                    "Making available offline",
+                    Box::new(move |progress| {
+                        let remote = config.connect(progress)?;
+                        let mut made = Vec::new();
+                        let result = (|| {
+                            for path in &paths {
+                                let target = offline::pinned(&config, path)?;
+                                // Making an item available again replaces its earlier copy.
+                                offline::remove(&target)?;
+                                let folder = target.parent().expect("offline folder");
+                                fs::create_dir_all(folder)?;
+                                made.push(target.clone());
+                                transfer::copy(
+                                    transfer::Side::Remote(&remote),
+                                    transfer::Side::Local,
+                                    std::slice::from_ref(path),
+                                    folder,
+                                    &mut transfer::State::default(),
+                                    progress,
+                                )?;
+                                offline::seal(&target)?;
+                            }
+                            if offline::pinned_size(&config)? > offline::PINNED_LIMIT {
+                                return Err(io::Error::other(
+                                    "Offline copies of this connection would exceed 10 GiB",
+                                ));
+                            }
+                            Ok(())
+                        })();
+                        if let Err(error) = result {
+                            for target in made {
+                                let _ = offline::remove(&target);
+                            }
+                            return Err(error);
+                        }
+                        Ok(JobResult {
+                            message: "Available offline".into(),
+                            ..JobResult::default()
+                        })
+                    }),
+                )
+            }
+            "unpin-offline" => {
+                if paths.is_empty() {
+                    return Err(invalid("Select remote items first"));
+                }
+                let config = self.connection(connection)?;
+                self.run(
+                    "Removing offline copies",
+                    Box::new(move |_| {
+                        for path in paths {
+                            offline::remove(&offline::pinned(&config, &path)?)?;
+                        }
+                        Ok(JobResult {
+                            message: "Offline copies removed".into(),
+                            ..JobResult::default()
+                        })
+                    }),
+                )
             }
             _ => Err(invalid("This action is unavailable on remote connections")),
         }

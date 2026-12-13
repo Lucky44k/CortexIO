@@ -212,12 +212,17 @@ fn copy_file(
         }
     });
     let (part, offset) = resumed.unwrap_or_else(|| {
-        let name = format!(
-            ".cortexio-part-{:016x}",
-            RandomState::new().build_hasher().finish()
-        );
+        // Without a no-replace rename the file is created exclusively under its own name.
+        let path = if to.stages() {
+            target.with_file_name(format!(
+                ".cortexio-part-{:016x}",
+                RandomState::new().build_hasher().finish()
+            ))
+        } else {
+            target.to_owned()
+        };
         let part = Part {
-            path: target.with_file_name(name),
+            path,
             size,
             modified: entry.modified,
         };
@@ -239,13 +244,22 @@ fn copy_file(
     if let Some(error) = stopped {
         return Err(error);
     }
+    if written
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+    {
+        // The exclusive creation failed, so the file belongs to someone else.
+        state.parts.remove(target);
+    }
     if written? != size {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} changed during the transfer", source.display()),
         ));
     }
-    to.publish(&part_path, target)?;
+    if to.stages() {
+        to.publish(&part_path, target)?;
+    }
     state.parts.remove(target);
     state.completed.insert(target.to_owned());
     Ok(())
@@ -339,6 +353,15 @@ impl Side<'_> {
                 )?)
             }
             Side::Remote(remote) => remote.rename(part, target),
+        }
+    }
+
+    /// Whether files are written under a hidden name and renamed without replacing. Otherwise
+    /// they are created exclusively under their final name.
+    fn stages(self) -> bool {
+        match self {
+            Side::Local => true,
+            Side::Remote(remote) => remote.stages(),
         }
     }
 
