@@ -47,11 +47,3 @@ cxx-qt-build = { version = "0.8", optional = true }
 name = "cortexio"
 path = "src/main.rs"
 required-features = ["desktop"]
-
-[[bench]]
-name = "enumeration"
-harness = false
-
-[[bench]]
-name = "streaming"
-harness = false

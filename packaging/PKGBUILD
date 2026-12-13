@@ -13,13 +13,26 @@ optdepends=('udisks2: mounting and unmounting drives' 'libsecret: system keyring
 options=('!lto')
 
 # This local recipe builds from the CortexIO checkout containing packaging/.
+# Release builds run on any x86-64 CPU and keep build paths out of the binary, whatever
+# makepkg.conf sets (some distributions default to -march=native).
+_flags() {
+    local source cargo
+    source=$(realpath "$startdir/..")
+    cargo=$(realpath "${CARGO_HOME:-$HOME/.cargo}")
+    export RUSTFLAGS="-C opt-level=3 -C target-cpu=x86-64 --remap-path-prefix=$source=/build --remap-path-prefix=$cargo=/cargo --remap-path-prefix=$srcdir=/build"
+    export CFLAGS="-march=x86-64 -mtune=generic -O2 -pipe -fno-plt -fexceptions -ffile-prefix-map=$source=/build -ffile-prefix-map=$srcdir=/build"
+    export CXXFLAGS="$CFLAGS"
+}
+
 build() {
     cd "$startdir/.."
+    _flags
     cargo build --release --frozen --target-dir "$srcdir/target"
 }
 
 check() {
     cd "$startdir/.."
+    _flags
     cargo test --release --frozen --target-dir "$srcdir/target"
 }
 

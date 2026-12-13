@@ -1,0 +1,44 @@
+name: Release packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  rpm:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Install build dependencies
+        run: >
+          dnf install -y --setopt=install_weak_deps=False
+          gcc gcc-c++ git gh pkgconf-pkg-config rpm-build
+          qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel
+          libssh2-devel openssl-devel libsmbclient-devel xz-devel zlib-devel libzstd-devel
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and test
+        run: |
+          # Any x86-64 CPU, and no build paths in the binary.
+          export RUSTFLAGS="-C target-cpu=x86-64 --remap-path-prefix=$GITHUB_WORKSPACE=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+          export QMAKE=/usr/bin/qmake6
+          cargo build --release --locked
+          cargo test --release --locked
+      - name: Build the RPM
+        run: rpmbuild -bb packaging/cortexio.spec --define "_sourcedir $GITHUB_WORKSPACE" --define "_topdir $GITHUB_WORKSPACE/rpmbuild"
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" rpmbuild/RPMS/x86_64/*.rpm --clobber --repo "$GITHUB_REPOSITORY"
