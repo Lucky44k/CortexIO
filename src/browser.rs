@@ -1720,6 +1720,7 @@ impl ffi::Browser {
                     connection,
                     password,
                 } = decode(arg)?;
+                let connection = connection.normalize()?;
                 if connection.name.trim().is_empty()
                     || connection.name.contains('/')
                     || connection.name.chars().any(char::is_control)

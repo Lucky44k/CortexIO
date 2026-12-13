@@ -102,7 +102,13 @@ ApplicationWindow {
         if (!rootEnd)
             return [{label: address, address: address}]
         const root = address.slice(0, rootEnd)
-        const rootLabel = archiveEnd >= 0 ? root.slice(root.lastIndexOf("/", archiveEnd) + 1, archiveEnd)
+        // Archive addresses are URL-encoded; only their labels are decoded.
+        const label = text => {
+            if (archiveEnd < 0)
+                return text
+            try { return decodeURIComponent(text) } catch (error) { return text }
+        }
+        const rootLabel = archiveEnd >= 0 ? label(root.slice(root.lastIndexOf("/", archiveEnd) + 1, archiveEnd))
             : root === "network:/" ? "Network" : root === "trash:/" ? "Trash"
             : root === "/" ? "/" : root.slice(0, -1)
         const result = [{
@@ -113,7 +119,7 @@ ApplicationWindow {
         for (const segment of address.slice(rootEnd).split("/")) {
             if (segment) {
                 path += (path.endsWith("/") ? "" : "/") + segment
-                result.push({label: segment, address: path})
+                result.push({label: label(segment), address: path})
             }
         }
         return result

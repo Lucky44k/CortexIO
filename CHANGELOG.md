@@ -18,6 +18,8 @@
 - Cut, Copy, Rename and Delete appear in the command bar when items are selected.
 - CachyOS green accent (#00aa88, mint #00d4a8 in dark mode) for selection, focus, fill levels and the icon size slider.
 - Folder icons in the accent color, derived from Breeze (LGPL-3.0-or-later); other icons follow the system theme.
+- Listed as file manager and archive manager in Plasma's Default Applications.
+- Connection addresses copied from Dolphin work: `webdavs://` and `davs://` mean HTTPS and a user name in the address moves to the username field; errors name the actual problem.
 - Explorer/Dolphin-style interface using the system color palette, with an icon size slider.
 
 ## 0.1.0

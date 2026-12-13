@@ -30,7 +30,7 @@ install -Dm644 packaging/cortexio.desktop ~/.local/share/applications/cortexio.d
 install -Dm644 packaging/cortexio.svg ~/.local/share/icons/hicolor/scalable/apps/cortexio.svg
 ```
 
-Remove those three files to uninstall. Settings and approved plugins are under `${XDG_CONFIG_HOME:-$HOME/.config}/cortexio` and can be removed separately. Remove saved passwords through the system keyring. CortexIO registers as an available application for its desktop associations and leaves existing defaults in place.
+Remove those three files to uninstall. Settings and approved plugins are under `${XDG_CONFIG_HOME:-$HOME/.config}/cortexio` and can be removed separately. Remove saved passwords through the system keyring. CortexIO registers as an available application for its desktop associations and leaves existing defaults in place. In KDE Plasma it then appears under System Settings → Default Applications as a file manager and as an archive manager.
 
 ## Usage
 

@@ -127,6 +127,47 @@ impl Connection {
         }
     }
 
+    /// Accept addresses as Dolphin writes them: `webdavs://` and `davs://` mean HTTPS, and a
+    /// user name in the address moves to the username field.
+    pub fn normalize(mut self) -> io::Result<Self> {
+        let Ok(mut url) = Url::parse(self.endpoint.trim()) else {
+            return Err(invalid("enter a full address such as sftp://host/folder"));
+        };
+        match url.scheme() {
+            "webdavs" | "davs" => {
+                url = Url::parse(&format!("https{}", &url.as_str()[url.scheme().len()..]))
+                    .map_err(|_| invalid("invalid remote endpoint"))?;
+            }
+            "webdav" | "dav" | "http" => {
+                return Err(invalid(
+                    "unencrypted WebDAV is not supported; use https:// or webdavs://",
+                ));
+            }
+            _ => {}
+        }
+        if url.password().is_some() {
+            return Err(invalid(
+                "remove the password from the address; CortexIO asks for it separately",
+            ));
+        }
+        if !url.username().is_empty() {
+            let user = percent_decode_str(url.username())
+                .decode_utf8()
+                .map_err(|_| invalid("invalid remote username"))?
+                .into_owned();
+            if !self.username.is_empty() && self.username != user {
+                return Err(invalid(
+                    "the address names a different user than the Username field",
+                ));
+            }
+            self.username = user;
+            url.set_username("")
+                .map_err(|_| invalid("invalid remote endpoint"))?;
+        }
+        self.endpoint = url.into();
+        Ok(self)
+    }
+
     /// Check the endpoint and username before saving a connection.
     pub fn validate(&self) -> io::Result<()> {
         self.url().map(drop)
@@ -136,16 +177,21 @@ impl Connection {
         let endpoint =
             Url::parse(&self.endpoint).map_err(|_| invalid("invalid remote endpoint"))?;
         // Plain ftp:// sends the password in clear text; the interface asks for confirmation.
-        if !matches!(endpoint.scheme(), "sftp" | "https" | "ftps" | "ftp" | "smb")
-            || endpoint.host_str().is_none_or(str::is_empty)
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-        {
+        if !matches!(endpoint.scheme(), "sftp" | "https" | "ftps" | "ftp" | "smb") {
             return Err(invalid(
-                "use an sftp://, https://, ftps://, ftp:// or smb:// endpoint without credentials, query, or fragment",
+                "use an sftp://, https:// (WebDAV), ftps://, ftp:// or smb:// address",
             ));
+        }
+        if endpoint.host_str().is_none_or(str::is_empty) {
+            return Err(invalid("the address needs a server name"));
+        }
+        if !endpoint.username().is_empty() || endpoint.password().is_some() {
+            return Err(invalid(
+                "put the user name in the Username field, not in the address",
+            ));
+        }
+        if endpoint.query().is_some() || endpoint.fragment().is_some() {
+            return Err(invalid("remove the ? or # part from the address"));
         }
         url_components(&endpoint)?;
         if self.username.chars().any(char::is_control)

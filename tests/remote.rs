@@ -27,6 +27,29 @@ fn rejects_cleartext_and_embedded_credentials_before_network_access() {
 }
 
 #[test]
+fn accepts_dolphin_addresses_and_moves_the_user_out() {
+    let connection = |endpoint: &str, username: &str| Connection {
+        name: "test".into(),
+        endpoint: endpoint.into(),
+        username: username.into(),
+    };
+    let saved = connection("webdavs://first.last@example.invalid/webdav/Groups", "")
+        .normalize()
+        .unwrap();
+    assert_eq!(saved.endpoint, "https://example.invalid/webdav/Groups");
+    assert_eq!(saved.username, "first.last");
+    saved.validate().unwrap();
+    for (endpoint, username) in [
+        ("webdav://example.invalid/dav/", ""),
+        ("webdavs://user:secret@example.invalid/dav/", ""),
+        ("smb://one@example.invalid/share", "two"),
+    ] {
+        let error = connection(endpoint, username).normalize().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{endpoint}");
+    }
+}
+
+#[test]
 fn cancellation_stops_connect_before_network_access() {
     let error = Connection {
         name: "test".into(),

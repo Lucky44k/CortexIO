@@ -6,6 +6,6 @@ Comment=Browse and manage local and remote files
 Exec=cortexio %u
 Icon=cortexio
 Terminal=false
-Categories=System;FileTools;FileManager;
+Categories=System;FileTools;FileManager;Archiving;Compression;
 MimeType=inode/directory;application/zip;application/x-7z-compressed;application/x-tar;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;
 StartupNotify=true
