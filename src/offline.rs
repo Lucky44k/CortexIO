@@ -3,7 +3,10 @@
 //! after the endpoint and username, so a re-added connection with the same name never sees
 //! another server's data.
 
-use crate::{remote::Connection, vfs::Entry};
+use crate::{
+    remote::Connection,
+    vfs::{Entry, invalid},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,7 +16,7 @@ use std::{
         ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, PermissionsExt},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -59,10 +62,18 @@ pub fn store(connection: &Connection) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
-/// Where the offline copy of a remote path lives.
+/// Where the offline copy of a remote path lives. Only plain names are accepted, so the
+/// result always stays inside the store.
 pub fn pinned(connection: &Connection, path: &Path) -> io::Result<PathBuf> {
-    let relative = path.strip_prefix("/").unwrap_or(path);
-    Ok(store(connection)?.join("files").join(relative))
+    let mut copy = store(connection)?.join("files");
+    for part in path.components() {
+        match part {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(name) => copy.push(name),
+            _ => return Err(invalid("invalid remote path")),
+        }
+    }
+    Ok(copy)
 }
 
 fn listing_file(connection: &Connection, path: &Path) -> io::Result<PathBuf> {
@@ -166,37 +177,45 @@ pub fn seal(path: &Path) -> io::Result<u64> {
 
 /// The bytes of all offline copies of a connection.
 pub fn pinned_size(connection: &Connection) -> io::Result<u64> {
-    fn size(path: &Path) -> io::Result<u64> {
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(error),
-        };
-        if !metadata.is_dir() {
-            return Ok(metadata.len());
-        }
-        let mut total = 0;
-        for entry in fs::read_dir(path)? {
-            total += size(&entry?.path())?;
-        }
-        Ok(total)
-    }
-    size(&store(connection)?.join("files"))
+    tree_size(&store(connection)?.join("files"))
 }
 
-/// Remove an offline copy.
-pub fn remove(path: &Path) -> io::Result<()> {
+fn tree_size(path: &Path) -> io::Result<u64> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_dir() {
+        return Ok(metadata.len());
+    }
+    let mut total = 0;
+    for entry in fs::read_dir(path)? {
+        total += tree_size(&entry?.path())?;
+    }
+    Ok(total)
+}
+
+/// Remove an offline copy and return the bytes it used.
+pub fn remove(path: &Path) -> io::Result<u64> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(metadata) if metadata.is_dir() => {
+            let size = tree_size(path)?;
+            fs::remove_dir_all(path)?;
+            Ok(size)
+        }
+        Ok(metadata) => {
+            fs::remove_file(path)?;
+            Ok(metadata.len())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
         Err(error) => Err(error),
     }
 }
 
 /// Remove everything saved for a connection.
 pub fn forget(connection: &Connection) -> io::Result<()> {
-    remove(&store(connection)?)
+    remove(&store(connection)?).map(drop)
 }
 
 #[cfg(test)]
@@ -234,6 +253,12 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700);
+        assert!(pinned(&first, Path::new("/docs/../../escape")).is_err());
+        assert!(
+            pinned(&first, Path::new("/docs/file"))
+                .unwrap()
+                .starts_with(store(&first).unwrap())
+        );
         forget(&first).unwrap();
         assert!(load_listing(&first, Path::new("/docs")).unwrap().is_none());
     }

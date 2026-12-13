@@ -401,8 +401,9 @@ pub struct Listing {
     pub entries: Arc<Vec<Entry>>,
     pub order: Vec<usize>,
     pub trash: Vec<trash::TrashItem>,
-    /// When the remote server was unreachable: the time the shown listing was saved.
-    pub offline: Option<SystemTime>,
+    /// When the remote server was unreachable: the time the shown listing was saved and why
+    /// the server could not be used.
+    pub offline: Option<(SystemTime, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -548,9 +549,10 @@ impl Reader {
                                 if crate::transfer::is_network(&error)
                                     || error.kind() == io::ErrorKind::ConnectionRefused =>
                             {
+                                let reason = error.to_string();
                                 let (time, entries) =
                                     crate::offline::saved_listing(saved, path)?.ok_or(error)?;
-                                offline = Some(time);
+                                offline = Some((time, reason));
                                 entries
                             }
                             (Err(error), _) => return Err(error),
@@ -558,7 +560,7 @@ impl Reader {
                         (None, Some(saved)) => {
                             let (time, entries) = crate::offline::saved_listing(saved, path)?
                                 .ok_or_else(|| invalid("This folder was not visited online yet"))?;
-                            offline = Some(time);
+                            offline = Some((time, String::new()));
                             entries
                         }
                         (None, None) => return Err(invalid("Connect before browsing")),

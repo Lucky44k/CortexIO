@@ -65,10 +65,11 @@ pub fn copy(
                 .file_name()
                 .ok_or_else(|| invalid("Missing source name"))?;
             let target = destination.join(name);
-            if existing.iter().any(|entry| entry == name)
-                && !state.created.contains(&target)
-                && !state.completed.contains(&target)
-            {
+            // Items of an earlier attempt, including files written under their final name.
+            let ours = state.created.contains(&target)
+                || state.completed.contains(&target)
+                || state.parts.contains_key(&target);
+            if existing.iter().any(|entry| entry == name) && !ours {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!("{} already exists", Path::new(name).display()),
@@ -239,7 +240,7 @@ fn copy_file(
             progress: &mut *progress,
             stopped: &mut stopped,
         };
-        to.write_part(&part_path, offset, &mut input)
+        to.write_part(&part_path, offset, size - offset, &mut input)
     });
     if let Some(error) = stopped {
         return Err(error);
@@ -392,9 +393,15 @@ impl Side<'_> {
         }
     }
 
-    /// Write `input` into `part` from `offset`, creating the part exclusively at offset 0.
-    /// Returns the bytes written by this call.
-    fn write_part(self, part: &Path, offset: u64, input: &mut dyn Read) -> io::Result<u64> {
+    /// Write the `length` bytes of `input` into `part` from `offset`, creating the part
+    /// exclusively at offset 0. Returns the bytes written by this call.
+    fn write_part(
+        self,
+        part: &Path,
+        offset: u64,
+        length: u64,
+        input: &mut dyn Read,
+    ) -> io::Result<u64> {
         match self {
             Side::Local => {
                 let mut file = if offset == 0 {
@@ -409,7 +416,7 @@ impl Side<'_> {
                 file.flush()?;
                 Ok(count)
             }
-            Side::Remote(remote) => remote.write_part(part, offset, input),
+            Side::Remote(remote) => remote.write_part(part, offset, length, input),
         }
     }
 }

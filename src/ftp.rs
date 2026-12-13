@@ -168,16 +168,26 @@ impl Ftp {
                 {
                     return None;
                 }
-                Some(Entry {
-                    name: name.into(),
-                    inode: None,
-                    directory: file.is_directory(),
-                    symlink: file.is_symlink(),
-                    size: file.is_file().then_some(file.size() as u64),
-                    modified: Some(file.modified()),
-                })
+                Some(entry(&file, name))
             })
             .collect())
+    }
+
+    /// One entry by MLST, or `None` when the server lacks it.
+    pub fn stat(&self, relative: &str) -> io::Result<Option<Entry>> {
+        if !self.mlsd {
+            return Ok(None);
+        }
+        let line = self
+            .lock()?
+            .mlst(Some(&self.path(relative)))
+            .map_err(ftp_error)?;
+        let file = ListParser::parse_mlst(&line)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid MLST reply"))?;
+        Ok(Some(entry(
+            &file,
+            relative.rsplit('/').next().unwrap_or(""),
+        )))
     }
 
     /// Pass the file contents from `offset` to `read`.
@@ -240,6 +250,17 @@ impl Ftp {
         self.lock()?
             .rename(self.path(from), self.path(to))
             .map_err(ftp_error)
+    }
+}
+
+fn entry(file: &Listed, name: &str) -> Entry {
+    Entry {
+        name: name.into(),
+        inode: None,
+        directory: file.is_directory(),
+        symlink: file.is_symlink(),
+        size: file.is_file().then_some(file.size() as u64),
+        modified: Some(file.modified()),
     }
 }
 

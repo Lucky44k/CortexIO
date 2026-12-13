@@ -359,6 +359,29 @@ impl Backend for Remote {
         }
     }
 
+    /// One entry without listing its whole folder, where the protocol allows it.
+    fn metadata(&self, path: &Path, progress: &mut Progress<'_>) -> io::Result<Entry> {
+        let relative = relative_path(path)?;
+        let direct = match &self.0 {
+            Transport::Ftp(ftp) => ftp.stat(&ftp_path(&relative)?)?,
+            Transport::Smb(smb) => Some(smb.stat(&ftp_path(&relative)?)?),
+            _ => None,
+        };
+        match direct {
+            Some(entry) => Ok(entry),
+            None => {
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| invalid("Expected an entry name"))?;
+                let parent = path.parent().unwrap_or_else(|| Path::new(""));
+                self.list(parent, progress)?
+                    .into_iter()
+                    .find(|entry| entry.name == name)
+                    .ok_or_else(|| io::ErrorKind::NotFound.into())
+            }
+        }
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             download: true,
@@ -493,7 +516,13 @@ impl Remote {
 
     /// Write `input` into the part file `part` from `offset`. Offset 0 creates the part
     /// exclusively. Returns the bytes written.
-    pub fn write_part(&self, part: &Path, offset: u64, input: &mut dyn Read) -> io::Result<u64> {
+    pub fn write_part(
+        &self,
+        part: &Path,
+        offset: u64,
+        length: u64,
+        input: &mut dyn Read,
+    ) -> io::Result<u64> {
         let part = mutation_path(part)?;
         match &self.0 {
             Transport::Sftp {
@@ -530,7 +559,19 @@ impl Remote {
                         .body(""),
                     Some(StatusCode::CREATED),
                 )?;
-                dav_upload(dav.request(Method::PUT, url), input)
+                let count = dav_upload(dav.request(Method::PUT, url.clone()), input, length)?;
+                // Some servers accept a body and store less; check before publishing.
+                let stored = dav
+                    .propfind(&url, "0", &mut |_, _| Ok(()))?
+                    .into_iter()
+                    .find(|entry| entry.name.is_empty())
+                    .and_then(|entry| entry.size);
+                if stored != Some(count) {
+                    return Err(io::Error::other(
+                        "the WebDAV server did not store the complete file",
+                    ));
+                }
+                Ok(count)
             }
             Transport::Ftp(ftp) => ftp.write_part(&ftp_path(&part)?, offset, input),
             Transport::Smb(smb) => smb.write_part(&ftp_path(&part)?, offset, input),
@@ -982,12 +1023,16 @@ impl Read for ChannelBody {
     }
 }
 
-fn dav_upload(request: RequestBuilder, input: &mut dyn Read) -> io::Result<u64> {
+/// Upload exactly `length` bytes with a Content-Length; some servers reject chunked bodies.
+fn dav_upload(request: RequestBuilder, input: &mut dyn Read, length: u64) -> io::Result<u64> {
     let (sender, chunks) = sync_channel::<Vec<u8>>(4);
-    let request = request.body(Body::new(ChannelBody {
-        chunks,
-        current: io::Cursor::new(Vec::new()),
-    }));
+    let request = request.body(Body::sized(
+        ChannelBody {
+            chunks,
+            current: io::Cursor::new(Vec::new()),
+        },
+        length,
+    ));
     thread::scope(move |scope| {
         let worker =
             thread::Builder::new().spawn_scoped(scope, move || send(request, None).map(drop))?;

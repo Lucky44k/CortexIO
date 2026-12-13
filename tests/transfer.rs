@@ -184,3 +184,24 @@ fn restarts_when_the_source_changed_before_resuming() -> io::Result<()> {
     assert_eq!(parts(&target), 0);
     Ok(())
 }
+
+#[test]
+fn rejects_links_and_leaves_nothing_behind() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = tree(temp.path())?;
+    std::os::unix::fs::symlink("/etc/passwd", source.join("nested/link"))?;
+    let target = temp.path().join("target");
+    fs::create_dir(&target)?;
+    let error = copy(
+        Side::Local,
+        Side::Local,
+        std::slice::from_ref(&source),
+        &target,
+        &mut State::default(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+    assert!(walk(&target).is_empty());
+    Ok(())
+}

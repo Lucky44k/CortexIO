@@ -779,9 +779,9 @@ impl ffi::Browser {
         }
         match result {
             Ok((listing, session)) => {
-                let offline = listing.offline;
+                let offline = listing.offline.clone();
                 if let Location::Remote { connection, .. } = &location {
-                    match (offline, session) {
+                    match (&offline, session) {
                         // A session that could not list is dead; reconnect on the next visit.
                         (Some(_), _) => {
                             self.as_mut().rust_mut().sessions.remove(connection);
@@ -799,10 +799,10 @@ impl ffi::Browser {
                 self.as_mut().reset_rows(Some(listing));
                 crate::measure("listing-ready");
                 self.as_mut().publish_location();
-                if let Some(saved) = offline {
+                if let Some((saved, reason)) = offline {
                     let when = date_text(saved).unwrap_or_default();
                     self.as_mut().set_error(QString::from(
-                        format!("Offline: the server is unreachable. This folder is shown as of {when} and cannot be changed.").as_str(),
+                        format!("Offline ({reason}): this folder is shown as of {when} and cannot be changed.").as_str(),
                     ));
                 }
                 if self.operation.is_none() {
@@ -1171,19 +1171,24 @@ fn process_read(reader: &mut Reader, job: ReadJob, qt: &cxx_qt::CxxQtThread<ffi:
                 .ok_or_else(|| invalid("Saved connection was not found"))?;
             match config.connect(&mut progress) {
                 Ok(remote) => session = Some(Arc::new(remote)),
-                // Wrong credentials must be fixed, not hidden behind an offline copy.
+                // Credentials, certificates and settings must be fixed, not hidden behind
+                // an offline copy.
                 Err(error)
                     if matches!(
                         error.kind(),
-                        io::ErrorKind::PermissionDenied | io::ErrorKind::Interrupted
+                        io::ErrorKind::PermissionDenied
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::InvalidData
+                            | io::ErrorKind::InvalidInput
                     ) =>
                 {
                     return Err(error);
                 }
                 Err(error) => {
-                    let list = reader
+                    let mut list = reader
                         .read(&location, None, &settings, &query, true, &mut progress)
-                        .map_err(|_| error)?;
+                        .map_err(|_| io::Error::new(error.kind(), error.to_string()))?;
+                    list.offline = list.offline.map(|(time, _)| (time, error.to_string()));
                     return Ok((list, None));
                 }
             }
@@ -1674,8 +1679,15 @@ impl ffi::Browser {
                     self.as_mut().rust_mut().sessions.remove(&connection);
                     if action == "forget-connection" {
                         if let Ok(config) = self.connection(&connection) {
-                            // Saved listings and offline copies belong to the connection.
-                            offline::forget(&config)?;
+                            // Saved listings and offline copies belong to the connection; they
+                            // can be large, so they are removed off the GUI thread.
+                            self.as_mut().run(
+                                "Removing offline copies",
+                                Box::new(move |_| {
+                                    offline::forget(&config)?;
+                                    Ok(JobResult::default())
+                                }),
+                            )?;
                         }
                         self.as_mut()
                             .rust_mut()
@@ -1740,16 +1752,20 @@ impl ffi::Browser {
             }
             "transfer-discard" => {
                 let pending = self
-                    .as_mut()
-                    .rust_mut()
                     .transfer
-                    .take()
+                    .clone()
                     .ok_or_else(|| invalid("No transfer to discard"))?;
-                self.as_mut().set_error(QString::default());
+                if self.operation.is_some() {
+                    return Err(invalid("Wait for the current operation to finish"));
+                }
+                // The record stays until the cleanup succeeds, so it can be retried.
+                self.as_mut().rust_mut().transfer_finishing = true;
                 self.run(
                     "Removing partial files",
                     Box::new(move |progress| {
-                        let to = pending.to.connect(progress)?;
+                        let to = pending.to.connect(progress).map_err(|error| {
+                            io::Error::new(error.kind(), format!("{} {error}", transfer::RESUMABLE))
+                        })?;
                         let mut state = pending
                             .state
                             .lock()
@@ -2404,27 +2420,41 @@ impl ffi::Browser {
                         let remote = config.connect(progress)?;
                         let mut made = Vec::new();
                         let result = (|| {
+                            let mut used = offline::pinned_size(&config)?;
                             for path in &paths {
                                 let target = offline::pinned(&config, path)?;
                                 // Making an item available again replaces its earlier copy.
-                                offline::remove(&target)?;
+                                used -= offline::remove(&target)?;
                                 let folder = target.parent().expect("offline folder");
                                 fs::create_dir_all(folder)?;
                                 made.push(target.clone());
-                                transfer::copy(
+                                let mut state = transfer::State::default();
+                                let copied = transfer::copy(
                                     transfer::Side::Remote(&remote),
                                     transfer::Side::Local,
                                     std::slice::from_ref(path),
                                     folder,
-                                    &mut transfer::State::default(),
-                                    progress,
-                                )?;
-                                offline::seal(&target)?;
-                            }
-                            if offline::pinned_size(&config)? > offline::PINNED_LIMIT {
-                                return Err(io::Error::other(
-                                    "Offline copies of this connection would exceed 10 GiB",
-                                ));
+                                    &mut state,
+                                    &mut |done, total| {
+                                        if used + done > offline::PINNED_LIMIT {
+                                            return Err(io::Error::other(
+                                                "Offline copies of this connection would exceed 10 GiB",
+                                            ));
+                                        }
+                                        progress(done, total)
+                                    },
+                                );
+                                if let Err(error) = copied {
+                                    // A pin is not resumable; drop what it wrote.
+                                    transfer::discard(transfer::Side::Local, &mut state);
+                                    let message = error.to_string();
+                                    let message = message
+                                        .strip_prefix(transfer::RESUMABLE)
+                                        .unwrap_or(&message)
+                                        .trim_start();
+                                    return Err(io::Error::new(error.kind(), message));
+                                }
+                                used += offline::seal(&target)?;
                             }
                             Ok(())
                         })();

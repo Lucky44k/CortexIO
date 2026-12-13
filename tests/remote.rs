@@ -228,4 +228,24 @@ fn resumes_remote_transfers_after_a_lost_connection() {
     assert_eq!(names.len(), 1, "no part files remain");
     remote.delete(Path::new("resume-source/data.bin")).unwrap();
     remote.delete(Path::new("resume-source")).unwrap();
+
+    // A single top-level file, interrupted and resumed in both directions.
+    drop_once(
+        &mut State::default(),
+        Side::Local,
+        Side::Remote(&remote),
+        &[source.join("data.bin")],
+        Path::new(""),
+    );
+    let single = local.path().join("single");
+    fs::create_dir(&single).unwrap();
+    drop_once(
+        &mut State::default(),
+        Side::Remote(&remote),
+        Side::Local,
+        &[PathBuf::from("data.bin")],
+        &single,
+    );
+    assert_eq!(fs::read(single.join("data.bin")).unwrap(), payload);
+    remote.delete(Path::new("data.bin")).unwrap();
 }

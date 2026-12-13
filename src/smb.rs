@@ -98,6 +98,19 @@ impl Smb {
             .collect())
     }
 
+    pub fn stat(&self, relative: &str) -> io::Result<Entry> {
+        let stat = self.client.stat(self.path(relative)).map_err(smb_error)?;
+        let directory = stat.mode.is_dir();
+        Ok(Entry {
+            name: relative.rsplit('/').next().unwrap_or("").into(),
+            inode: None,
+            directory,
+            symlink: false,
+            size: (!directory).then_some(stat.size),
+            modified: Some(stat.modified),
+        })
+    }
+
     pub fn read_from(
         &self,
         relative: &str,
