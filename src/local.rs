@@ -262,37 +262,7 @@ pub fn transfer(
         plan.push((source, target));
     }
     let mut done = 0;
-    for (source, target) in plan {
-        progress(done, precise.then_some(total))?;
-        let result = if moving {
-            rename(source, &target).map_err(|error| {
-                if error.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error()) {
-                    io::Error::other("Move crosses filesystems. Copy first, verify the destination, then remove the source.")
-                } else {
-                    error
-                }
-            })
-        } else {
-            let stage = tempfile::Builder::new()
-                .prefix(".cortexio-")
-                .tempdir_in(&destination)?;
-            let staged = stage.path().join("item");
-            let result = (|| {
-                copy_tree(
-                    source,
-                    &staged,
-                    &mut done,
-                    precise.then_some(total),
-                    progress,
-                )?;
-                progress(done, precise.then_some(total))?;
-                rename(&staged, &target)
-            })();
-            if result.is_err() {
-                allow_stage_cleanup(&staged);
-            }
-            result
-        };
+    let published = |result: io::Result<()>, target: &Path| {
         result.map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 io::Error::new(
@@ -302,9 +272,52 @@ pub fn transfer(
             } else {
                 error
             }
-        })?;
+        })
+    };
+    if moving {
+        for (source, target) in plan {
+            progress(done, precise.then_some(total))?;
+            published(
+                rename(source, &target).map_err(|error| {
+                    if error.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error()) {
+                        io::Error::other("Move crosses filesystems. Copy first, verify the destination, then remove the source.")
+                    } else {
+                        error
+                    }
+                }),
+                &target,
+            )?;
+        }
+        return Ok(());
     }
-    Ok(())
+    // Copy everything into stages, flush once, then publish: one sync instead of one per file.
+    let mut staged = Vec::new();
+    let result = (|| {
+        for (source, target) in plan {
+            let stage = tempfile::Builder::new()
+                .prefix(".cortexio-")
+                .tempdir_in(&destination)?;
+            let item = stage.path().join("item");
+            staged.push((stage, item, target));
+            let (_, item, _) = staged.last().expect("staged item");
+            copy_tree(source, item, &mut done, precise.then_some(total), progress)?;
+        }
+        progress(done, precise.then_some(total))?;
+        if !staged.is_empty() {
+            flush(&destination)?;
+        }
+        for (_, item, target) in &staged {
+            progress(done, precise.then_some(total))?;
+            published(rename(item, target), target)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for (_, item, _) in &staged {
+            allow_stage_cleanup(item);
+        }
+    }
+    result
 }
 
 fn allow_stage_cleanup(path: &Path) {
@@ -385,14 +398,55 @@ fn copy_tree(
         .write(true)
         .create_new(true)
         .open(target)?;
-    stream(&mut input, &mut output, done, total, progress)?;
+    copy_data(&mut input, &mut output, opened.len(), done, total, progress)?;
     let after = input.metadata()?;
-    if opened.len() != after.len() || opened.modified()? != after.modified()? {
+    if opened.len() != after.len()
+        || opened.modified()? != after.modified()?
+        || output.metadata()?.len() != opened.len()
+    {
         return Err(io::Error::other("The source changed during the copy"));
     }
     output.set_permissions(fs::Permissions::from_mode(opened.mode() & 0o777))?;
     output.set_times(fs::FileTimes::new().set_modified(opened.modified()?))?;
-    output.sync_all()?;
+    Ok(())
+}
+
+/// Share the extents where the filesystem can (btrfs, XFS), else copy inside the kernel, else
+/// through a buffer. The output is new and empty, so a failed clone leaves nothing to undo.
+fn copy_data(
+    input: &mut File,
+    output: &mut File,
+    length: u64,
+    done: &mut u64,
+    total: Option<u64>,
+    progress: &mut Progress<'_>,
+) -> io::Result<()> {
+    use rustix::{
+        fs::{copy_file_range, ioctl_ficlone},
+        io::Errno,
+    };
+    progress(*done, total)?;
+    if length > 0 && ioctl_ficlone(&*output, &*input).is_ok() {
+        *done += length;
+        return Ok(());
+    }
+    loop {
+        progress(*done, total)?;
+        match copy_file_range(&*input, None, &*output, None, 16 * 1024 * 1024) {
+            Ok(0) => break,
+            Ok(count) => *done += count as u64,
+            Err(Errno::XDEV | Errno::OPNOTSUPP | Errno::INVAL | Errno::NOSYS) => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    // Both files sit at the same offset, so the buffer continues where the kernel stopped;
+    // some filesystems end copy_file_range early or refuse it.
+    stream(input, output, done, total, progress)
+}
+
+/// Flush the filesystem holding `path`, so that staged files are on disk before publication.
+pub fn flush(path: &Path) -> io::Result<()> {
+    rustix::fs::syncfs(File::open(path)?)?;
     Ok(())
 }
 

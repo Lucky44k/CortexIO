@@ -162,3 +162,45 @@ fn listing_returns_permission_denied_for_a_protected_directory() {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 }
+
+#[test]
+fn several_sources_are_published_together_with_their_contents() {
+    let fixture = tempfile::tempdir().unwrap();
+    let destination = fixture.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let sources: Vec<_> = (0..2)
+        .map(|index| {
+            let source = fixture.path().join(format!("file-{index}"));
+            fs::write(&source, vec![index as u8 + 1; 300_000]).unwrap();
+            source
+        })
+        .collect();
+    let total = 600_000;
+    let cancelled = transfer(
+        &sources,
+        &destination,
+        false,
+        Conflict::Stop,
+        &mut |done, _| {
+            if done == total {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert_eq!(cancelled.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    transfer(
+        &sources,
+        &destination,
+        false,
+        Conflict::Stop,
+        &mut |_, _| Ok(()),
+    )
+    .unwrap();
+    for source in &sources {
+        let copy = destination.join(source.file_name().unwrap());
+        assert_eq!(fs::read(copy).unwrap(), fs::read(source).unwrap());
+    }
+}

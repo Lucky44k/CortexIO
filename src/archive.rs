@@ -343,6 +343,8 @@ impl Archive {
             ));
         }
         progress(0, None)?;
+        // One flush for the whole tree instead of one per extracted file.
+        crate::local::flush(&root)?;
         renameat_with(CWD, root, CWD, destination, RenameFlags::NOREPLACE)?;
         Ok(())
     }
@@ -646,10 +648,7 @@ impl Meter<'_, '_> {
 
     fn copy(&mut self, input: &mut dyn Read, output: Option<File>, size: u64) -> io::Result<()> {
         match output {
-            Some(mut file) => {
-                self.copy_to(input, &mut file, size)?;
-                file.sync_all()
-            }
+            Some(mut file) => self.copy_to(input, &mut file, size),
             None => self.copy_to(input, &mut io::sink(), size),
         }
     }
