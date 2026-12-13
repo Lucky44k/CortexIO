@@ -1080,7 +1080,10 @@ ApplicationWindow {
 
     component FileIcon: IconImage {
         required property string themeName
-        name: themeName
+        // Folders in the accent color; every other icon comes from the system theme.
+        readonly property bool folder: themeName === "folder"
+        name: folder ? "" : themeName
+        source: folder ? "qrc:/qt/qml/CortexIO/icons/folder-" + (window.dark ? "dark" : "light") + ".svg" : ""
         // Breeze draws icons below 32 px as monochrome symbols; scale the colored variant down instead.
         sourceSize.width: window.grid ? window.iconSize : 32
         sourceSize.height: sourceSize.width

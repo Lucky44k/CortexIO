@@ -4,7 +4,11 @@ fn main() {
         use cxx_qt_build::{CxxQtBuilder, QmlModule};
         CxxQtBuilder::new_qml_module(QmlModule::new("CortexIO").qml_file("qml/Main.qml"))
             .file("src/browser.rs")
-            .qrc_resources(["packaging/cortexio.svg"])
+            .qrc_resources([
+                "packaging/cortexio.svg",
+                "icons/folder-light.svg",
+                "icons/folder-dark.svg",
+            ])
             .include_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
             .build();
         println!("cargo:rerun-if-changed=src/desktop.h");

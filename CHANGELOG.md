@@ -17,6 +17,7 @@
 - Grid names wrap over two lines; thumbnails have a hairline frame. The status bar shows the size of the selection and the free space.
 - Cut, Copy, Rename and Delete appear in the command bar when items are selected.
 - CachyOS green accent (#00aa88, mint #00d4a8 in dark mode) for selection, focus, fill levels and the icon size slider.
+- Folder icons in the accent color, derived from Breeze (LGPL-3.0-or-later); other icons follow the system theme.
 - Explorer/Dolphin-style interface using the system color palette, with an icon size slider.
 
 ## 0.1.0
