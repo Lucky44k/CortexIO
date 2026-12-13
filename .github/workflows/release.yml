@@ -14,8 +14,13 @@ permissions:
 
 jobs:
   rpm:
+    # One RPM per Fedora release: each links that release's OpenSSL and Qt.
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [43, 44, 45]
     runs-on: ubuntu-latest
-    container: fedora:latest
+    container: fedora:${{ matrix.fedora }}
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
