@@ -36,7 +36,8 @@ Remove those three files to uninstall. Settings and approved plugins are under `
 
 - Double-click a folder or archive to enter it. Click a breadcrumb to jump to a parent, or press Ctrl+L to type an address. Ctrl+F filters entries in the current folder. Use Ctrl+T and Ctrl+W to manage tabs.
 - Use Ctrl+C, Ctrl+X and Ctrl+V for the desktop clipboard, Ctrl+A to select all, F2 to rename, F5 to refresh, Delete for Trash and Shift+Delete for confirmed permanent deletion. Item menus expose properties, permissions, archive actions and enabled plugins.
-- Open ZIP, TAR, TAR.GZ, TAR.XZ and TAR.ZST directly. Use the archive menu to verify contents or extract into a **new folder**. Relative extraction paths start next to the archive. Archive creation takes a name with the intended format extension and a compression level of 0–9.
+- Open 7Z, ZIP, TAR, TAR.GZ, TAR.XZ and TAR.ZST directly. The **Archive** submenu of the item menu compresses the selection, extracts selected archives next to them or into a named **new folder**, and verifies archive contents. Relative extraction paths start next to the archive. Compression takes a name, a format and a level of 0–9.
+- 7Z and ZIP archives can be created with a password (AES-256). 7Z also encrypts file names; ZIP file names stay visible. Encrypted archives ask for the password when extracted; it is not stored. 7Z, TAR.GZ and TAR.ZST compress on multiple threads; ZIP and TAR.XZ use one.
 - Add an `sftp://host[/path]` or `https://host/webdav/` connection from Network. SFTP requires an independently verified host key already in OpenSSH `known_hosts`, with authentication via an SSH agent or system keyring. WebDAV uses the system TLS trust store and optional keyring-backed basic authentication. Connect by opening the saved location. Use its menu to disconnect.
 
 ## External actions
@@ -54,6 +55,6 @@ See [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [
 - Copies and archives use staged publication. Local moves use atomic same-filesystem rename and report an error on cross-filesystem moves. A multi-item operation can finish earlier items before a later failure or cancellation.
 - Search filters the current listing. XDG user folders are shown when configured. Open With takes an application executable. Native file metadata is loaded for visible rows or when sorting requires it. ZIP supports stored and deflated members. Archive creation and extraction reject links and special files. It enforces member, path and uncompressed size limits documented in the code.
 - Remote transfers cover regular files. SFTP requires server support for exclusive creation and no-replace rename. WebDAV write safety depends on server support for HTTP/WebDAV preconditions. Unsupported or failed server operations produce an error. Cancellation is cooperative and a current network request can wait for its timeout.
-- Archive modification, 7z/RAR, FTP/FTPS/SMB, recursive remote transfers, an extension marketplace and WASM plugins are deferred.
+- Archive modification, browsing 7Z archives with encrypted names, RAR, FTP/FTPS/SMB, recursive remote transfers, an extension marketplace and WASM plugins are deferred.
 
 License: GPL-3.0-only.

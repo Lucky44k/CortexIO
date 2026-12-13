@@ -280,6 +280,8 @@ pub struct BrowserState {
     read_cancel: Option<Arc<AtomicBool>>,
     operation: Option<Arc<AtomicBool>>,
     conflict: Option<Transfer>,
+    /// The last extraction request, kept for a retry with a password. Never holds the password.
+    extraction: Option<Extraction>,
     cut: Option<(QStringList, LocalDirectory, Vec<SelectedFile>)>,
     pending_cut: Option<QStringList>,
     dirty: bool,
@@ -1023,6 +1025,12 @@ impl ffi::Browser {
                 ffi::write_clipboard(&QStringList::default(), false);
             }
         }
+        let password_retry = result
+            .as_ref()
+            .is_err_and(|error| error.to_string() == archive::PASSWORD_ERROR);
+        if !password_retry {
+            self.as_mut().rust_mut().extraction = None;
+        }
         match result {
             Ok(result) => {
                 if let Some(details) = result.details {
@@ -1616,9 +1624,50 @@ impl ffi::Browser {
                     }),
                 )?;
             }
+            "extract-password" => {
+                let extraction = self
+                    .extraction
+                    .clone()
+                    .ok_or_else(|| invalid("No extraction to retry"))?;
+                self.extract(extraction, arg.into())?;
+            }
             _ => self.dispatch_files(action, arg)?,
         }
         Ok(())
+    }
+
+    fn extract(
+        mut self: Pin<&mut Self>,
+        extraction: Extraction,
+        password: String,
+    ) -> io::Result<()> {
+        if self.operation.is_some() {
+            return Err(invalid("Wait for the current operation to finish"));
+        }
+        self.as_mut().rust_mut().extraction = Some(extraction.clone());
+        self.run(
+            "Extracting archive",
+            Box::new(move |progress| {
+                let password = (!password.is_empty()).then_some(password.as_str());
+                let mut target = PathBuf::new();
+                for file in extraction.files {
+                    target = match &extraction.target {
+                        Some(named) => named.clone(),
+                        None => {
+                            let parent = file.parent().unwrap_or(Path::new("/"));
+                            let stem = Format::stem(&file)
+                                .ok_or_else(|| invalid("Select archive files"))?;
+                            free_name(parent, stem)?
+                        }
+                    };
+                    Archive { file }.extract(&extraction.members, &target, password, progress)?;
+                }
+                Ok(JobResult {
+                    message: format!("Extracted to {}", target.display()),
+                    ..JobResult::changed()
+                })
+            }),
+        )
     }
 
     fn dispatch_files(self: Pin<&mut Self>, action: &str, arg: &str) -> io::Result<()> {
@@ -1637,25 +1686,25 @@ impl ffi::Browser {
                 };
                 match action {
                     "extract" | "extract-all" => {
+                        let ArchiveOptions {
+                            path: arg,
+                            password,
+                        } = archive_options(arg)?;
                         if arg.is_empty() {
                             return Err(invalid("Choose a new extraction folder"));
                         }
-                        let target = desktop::local_path(arg)?;
+                        let target = desktop::local_path(&arg)?;
                         let target = if target.is_absolute() {
                             target
                         } else {
                             file.parent().unwrap_or(Path::new("/")).join(target)
                         };
-                        self.run(
-                            "Extracting archive",
-                            Box::new(move |progress| {
-                                archive.extract(&selected, &target, progress)?;
-                                Ok(JobResult {
-                                    message: format!("Extracted to {}", target.display()),
-                                    ..JobResult::default()
-                                })
-                            }),
-                        )
+                        let extraction = Extraction {
+                            files: vec![file.clone()],
+                            members: selected,
+                            target: Some(target),
+                        };
+                        self.extract(extraction, password)
                     }
                     "verify" => self.run(
                         "Verifying archive",
@@ -1933,13 +1982,20 @@ impl ffi::Browser {
                 struct Options {
                     path: String,
                     level: u32,
+                    #[serde(default)]
+                    password: String,
                 }
-                let Options { path, level } = if arg.starts_with('{') {
-                    decode(arg)?
+                let Options {
+                    path,
+                    level,
+                    password,
+                } = if arg.starts_with('{') {
+                    serde_json::from_str(arg).map_err(|_| invalid("Invalid archive options"))?
                 } else {
                     Options {
                         path: arg.into(),
                         level: 6,
+                        password: String::new(),
                     }
                 };
                 let path = desktop::local_path(&path)?;
@@ -1951,10 +2007,36 @@ impl ffi::Browser {
                 self.run(
                     "Creating archive",
                     Box::new(move |progress| {
-                        archive::create(&target, &paths, level, progress)?;
+                        let password = (!password.is_empty()).then_some(password.as_str());
+                        archive::create(&target, &paths, level, password, progress)?;
                         Ok(JobResult::changed())
                     }),
                 )
+            }
+            "extract-archive" => {
+                let ArchiveOptions { path, password } = archive_options(arg)?;
+                if paths.is_empty() || paths.iter().any(|path| Format::detect(path).is_none()) {
+                    return Err(invalid("Select archive files"));
+                }
+                if !path.is_empty() && paths.len() > 1 {
+                    return Err(invalid("Extract one archive at a time into a named folder"));
+                }
+                let target = if path.is_empty() {
+                    None
+                } else {
+                    let path = desktop::local_path(&path)?;
+                    Some(if path.is_absolute() {
+                        path
+                    } else {
+                        parent.join(path)
+                    })
+                };
+                let extraction = Extraction {
+                    files: paths,
+                    members: vec![],
+                    target,
+                };
+                self.extract(extraction, password)
             }
             "plugin-run" => {
                 let plugin = self
@@ -2098,6 +2180,56 @@ impl ffi::Browser {
             _ => Err(invalid("This action is unavailable on remote connections")),
         }
     }
+}
+
+#[derive(Clone)]
+struct Extraction {
+    files: Vec<PathBuf>,
+    /// Members to extract; empty extracts everything.
+    members: Vec<PathBuf>,
+    /// The new destination; by default each archive gets a free folder next to it.
+    target: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct ArchiveOptions {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    password: String,
+}
+
+/// Accepts a plain destination or JSON with an optional password. Parse errors never echo
+/// the input, which may contain the password.
+fn archive_options(arg: &str) -> io::Result<ArchiveOptions> {
+    if !arg.starts_with('{') {
+        return Ok(ArchiveOptions {
+            path: arg.into(),
+            password: String::new(),
+        });
+    }
+    serde_json::from_str(arg).map_err(|_| invalid("Invalid archive options"))
+}
+
+/// The first of `stem`, `stem (2)`, … that does not exist yet in `parent`.
+fn free_name(parent: &Path, stem: &OsStr) -> io::Result<PathBuf> {
+    (1..100)
+        .map(|number| {
+            let mut name = stem.to_os_string();
+            if number > 1 {
+                name.push(format!(" ({number})"));
+            }
+            parent.join(name)
+        })
+        .find(|path| {
+            fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Archive destination already exists",
+            )
+        })
 }
 
 fn decode<T: serde::de::DeserializeOwned>(data: &str) -> io::Result<T> {

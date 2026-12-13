@@ -44,10 +44,15 @@ ApplicationWindow {
     readonly property var breadcrumbs: addressParts(browser.address)
     readonly property bool blockingDialogOpen: form.visible || connection.visible || archiveForm.visible || properties.visible
         || removal.visible || forgetConnection.visible || extensions.visible
-        || uploadPicker.visible || destinationPicker.visible
+        || uploadPicker.visible || destinationPicker.visible || archivePassword.visible
     readonly property bool editing: addressField.activeFocus || searchField.activeFocus || blockingDialogOpen
     readonly property bool hasSelection: browser.selectionCount > 0
     property int hoveredRow: -1
+    readonly property var archivePattern: /\.(zip|7z|tar|tar\.gz|tgz|tar\.xz|txz|tar\.zst|tzst)$/i
+    readonly property bool archiveSelected: hasSelection
+        && archivePattern.test(views.item?.currentItem?.entryName ?? "")
+    // Set while an extraction started here may ask for a password.
+    property bool pendingArchive: false
     property bool closePending: false
 
     onClosing: event => {
@@ -150,6 +155,11 @@ ApplicationWindow {
         form.open()
     }
 
+    function archiveAction(command, path) {
+        pendingArchive = true
+        browser.action(command, path)
+    }
+
     function confirmRemoval(command) {
         removal.command = command
         removal.open()
@@ -168,11 +178,19 @@ ApplicationWindow {
         target: browser
         function onOperationActiveChanged() {
             if (!browser.operationActive) {
+                Qt.callLater(() => {
+                    if (!archivePassword.visible && !browser.error.startsWith("Password:"))
+                        window.pendingArchive = false
+                })
                 operationDialog.close()
                 operationDialog.hiddenForOperation = false
                 if (window.closePending)
                     Qt.callLater(window.close)
             }
+        }
+        function onErrorChanged() {
+            if (browser.error.startsWith("Password:") && window.pendingArchive)
+                archivePassword.open()
         }
         function onAddressChanged() {
             addressField.editingPath = false
@@ -1340,27 +1358,50 @@ ApplicationWindow {
             onTriggered: window.confirmRemoval("delete")
         }
         MenuSeparator {}
-        MenuItem {
-            text: "Create archive…"
-            visible: window.capabilities.local
-            enabled: window.hasSelection
-            onTriggered: archiveForm.open()
-        }
-        MenuItem {
-            text: "Extract selected…"
-            visible: window.capabilities.archive
-            enabled: window.hasSelection
-            onTriggered: window.ask("extract", "Extract selected", "New destination directory", "")
-        }
-        MenuItem {
-            text: "Extract all…"
-            visible: window.capabilities.archive
-            onTriggered: window.ask("extract-all", "Extract archive", "New destination directory", "")
-        }
-        MenuItem {
-            text: "Verify archive"
-            visible: window.capabilities.archive
-            onTriggered: browser.action("verify", "")
+        Menu {
+            title: "Archive"
+            enabled: window.capabilities.local || window.capabilities.archive
+            MenuItem {
+                text: "Compress…"
+                visible: window.capabilities.local
+                height: visible ? implicitHeight : 0
+                enabled: window.hasSelection
+                onTriggered: archiveForm.open()
+            }
+            MenuItem {
+                text: "Extract here"
+                visible: window.capabilities.local
+                height: visible ? implicitHeight : 0
+                enabled: window.archiveSelected
+                onTriggered: window.archiveAction("extract-archive", "")
+            }
+            MenuItem {
+                text: "Extract to…"
+                visible: window.capabilities.local
+                height: visible ? implicitHeight : 0
+                enabled: window.archiveSelected && browser.selectionCount === 1
+                onTriggered: window.ask("extract-archive", "Extract to", "New destination folder",
+                                        files.currentItemName().replace(window.archivePattern, ""))
+            }
+            MenuItem {
+                text: "Extract selected…"
+                visible: window.capabilities.archive
+                height: visible ? implicitHeight : 0
+                enabled: window.hasSelection
+                onTriggered: window.ask("extract", "Extract selected", "New destination folder", "")
+            }
+            MenuItem {
+                text: "Extract all…"
+                visible: window.capabilities.archive
+                height: visible ? implicitHeight : 0
+                onTriggered: window.ask("extract-all", "Extract archive", "New destination folder", "")
+            }
+            MenuItem {
+                text: "Verify archive"
+                visible: window.capabilities.archive
+                height: visible ? implicitHeight : 0
+                onTriggered: browser.action("verify", "")
+            }
         }
         MenuItem {
             text: "Permissions…"
@@ -1552,7 +1593,12 @@ ApplicationWindow {
         property string command
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: formField.forceActiveFocus()
-        onAccepted: if (formField.text.length) browser.action(command, formField.text)
+        onAccepted: if (formField.text.length) {
+            if (["extract", "extract-all", "extract-archive"].includes(command))
+                window.archiveAction(command, formField.text)
+            else
+                browser.action(command, formField.text)
+        }
         ColumnLayout {
             anchors.left: parent.left
             anchors.right: parent.right
@@ -1625,31 +1671,119 @@ ApplicationWindow {
 
     CenterDialog {
         id: archiveForm
-        title: "Create archive"
+        title: "Compress"
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onOpened: {
-            archivePath.text = ""
-            archivePath.forceActiveFocus()
+        readonly property string extension: archiveFormat.currentText
+        readonly property bool encryptable: extension === "7z" || extension === "zip"
+        readonly property bool valid: archiveName.text.trim().length > 0
+            && (!encryptable || archivePass.text === archiveConfirm.text)
+        onValidChanged: {
+            const ok = standardButton(Dialog.Ok)
+            if (ok)
+                ok.enabled = valid
         }
-        onAccepted: if (archivePath.text.trim())
-            browser.action("create-archive", JSON.stringify({path: archivePath.text, level: compression.value}))
-        contentItem: ColumnLayout {
-            LabelText { text: "Archive name" }
-            TextField {
-                id: archivePath
+        onOpened: {
+            const name = browser.selectionCount === 1 ? files.currentItemName() : ""
+            archiveName.text = name.replace(/\.[^.\/]+$/, "") || "archive"
+            archiveName.forceActiveFocus()
+            archiveName.selectAll()
+        }
+        onClosed: {
+            archivePass.clear()
+            archiveConfirm.clear()
+            files.forceActiveFocus()
+        }
+        onAccepted: if (valid)
+            browser.action("create-archive", JSON.stringify({
+                path: archiveName.text.trim() + "." + extension,
+                level: compression.value,
+                password: encryptable ? archivePass.text : ""
+            }))
+        contentItem: GridLayout {
+            columns: 2
+            columnSpacing: 12
+            rowSpacing: 8
+            LabelText { text: "Name" }
+            RowLayout {
                 Layout.fillWidth: true
-                placeholderText: "archive.zip"
-                Accessible.name: "Archive name"
-                onTextChanged: {
-                    const ok = archiveForm.standardButton(Dialog.Ok)
-                    if (ok)
-                        ok.enabled = text.trim().length > 0
+                TextField {
+                    id: archiveName
+                    Layout.fillWidth: true
+                    Accessible.name: "Archive name"
+                    selectByMouse: true
+                    onAccepted: if (archiveForm.valid) archiveForm.accept()
+                }
+                ComboBox {
+                    id: archiveFormat
+                    model: ["7z", "zip", "tar.gz", "tar.zst", "tar.xz"]
+                    Accessible.name: "Archive format"
                 }
             }
+            LabelText { text: "Compression" }
             RowLayout {
-                LabelText { text: "Compression level" }
-                Item { Layout.fillWidth: true }
                 SpinBox { id: compression; from: 0; to: 9; value: 6; Accessible.name: "Compression level" }
+                LabelText {
+                    Layout.fillWidth: true
+                    color: window.muted
+                    text: compression.value === 0 ? "store" : compression.value < 4 ? "fast"
+                        : compression.value < 8 ? "normal" : "maximum"
+                }
+            }
+            LabelText { text: "Password"; enabled: archiveForm.encryptable }
+            TextField {
+                id: archivePass
+                Layout.fillWidth: true
+                enabled: archiveForm.encryptable
+                echoMode: TextInput.Password
+                placeholderText: archiveForm.encryptable ? "Optional" : "Not available for " + archiveForm.extension
+                Accessible.name: "Password"
+            }
+            LabelText { text: "Confirm"; enabled: archiveForm.encryptable }
+            TextField {
+                id: archiveConfirm
+                Layout.fillWidth: true
+                enabled: archiveForm.encryptable && archivePass.text.length > 0
+                echoMode: TextInput.Password
+                Accessible.name: "Confirm password"
+            }
+            LabelText {
+                Layout.columnSpan: 2
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: archivePass.text !== archiveConfirm.text && archiveConfirm.text ? window.danger : window.muted
+                text: archivePass.text !== archiveConfirm.text && archiveConfirm.text ? "The passwords do not match."
+                    : archiveForm.extension === "zip" && archivePass.text ? "ZIP encrypts contents with AES-256; file names stay visible."
+                    : archiveForm.extension === "7z" && archivePass.text ? "7z encrypts contents and file names with AES-256."
+                    : ""
+                visible: text.length > 0
+            }
+        }
+    }
+
+    CenterDialog {
+        id: archivePassword
+        title: "Encrypted archive"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: archiveSecret.forceActiveFocus()
+        onAccepted: {
+            if (archiveSecret.text)
+                browser.action("extract-password", archiveSecret.text)
+            archiveSecret.clear()
+        }
+        onRejected: window.pendingArchive = false
+        onClosed: archiveSecret.clear()
+        contentItem: ColumnLayout {
+            LabelText {
+                text: "Enter the password for this archive."
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+            }
+            TextField {
+                id: archiveSecret
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                Accessible.name: "Archive password"
+                onAccepted: archivePassword.accept()
             }
         }
     }
@@ -1766,6 +1900,13 @@ ApplicationWindow {
     Shortcut { sequence: "F5"; onActivated: browser.action("refresh", "") }
     Shortcut { sequence: "Alt+Left"; onActivated: browser.action("back", "") }
     Shortcut { sequence: "Alt+Right"; onActivated: browser.action("forward", "") }
+    // Mouse side buttons, attached to the root item so they work over every part of the window.
+    TapHandler {
+        parent: window.contentItem.parent
+        acceptedButtons: Qt.BackButton | Qt.ForwardButton
+        enabled: !window.blockingDialogOpen
+        onTapped: (point, button) => browser.action(button === Qt.BackButton ? "back" : "forward", "")
+    }
     Shortcut { sequence: "Alt+Up"; onActivated: browser.action("up", "") }
     Shortcut {
         sequence: "Ctrl+C"

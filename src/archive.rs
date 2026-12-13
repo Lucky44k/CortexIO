@@ -2,47 +2,108 @@ use crate::vfs::{Backend, Capabilities, Entry, Progress, invalid};
 use rustix::fs::{CWD, Dir, Mode, OFlags, RenameFlags, openat, renameat_with};
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, BufReader, Read, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, SystemTime},
 };
 use zip::{
-    CompressionMethod, ZipReadOptions, unstable::read::ZipIterable, write::SimpleFileOptions,
+    AesMode, CompressionMethod, ZipReadOptions, result::ZipError, unstable::read::ZipIterable,
+    write::SimpleFileOptions,
 };
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_HEADER_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 128;
+/// Upper bound for decoder dictionaries and models, in KiB.
+const MAX_DECODER_KIB: usize = 256 * 1024;
+const GZIP_CHUNK: usize = 1024 * 1024;
+/// Prefix of the error for a missing or wrong password; the interface asks again on it.
+pub const PASSWORD_ERROR: &str =
+    "Password: the archive is encrypted and the password is missing or incorrect";
+
+fn password_error() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, PASSWORD_ERROR)
+}
+
+fn zip_error(error: ZipError) -> io::Error {
+    match error {
+        ZipError::InvalidPassword => password_error(),
+        ZipError::UnsupportedArchive(message) if message == ZipError::PASSWORD_REQUIRED => {
+            password_error()
+        }
+        error => error.into(),
+    }
+}
+
+fn seven_error(error: sevenz_rust2::Error) -> io::Error {
+    match error {
+        sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_) => {
+            password_error()
+        }
+        sevenz_rust2::Error::Io(error, _) => error,
+        error => io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Invalid 7z archive: {error}"),
+        ),
+    }
+}
+
+/// Worker threads for compression, bounded so that large dictionaries stay within memory.
+fn threads(limit: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(limit)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
     Zip,
+    SevenZip,
     Tar,
     TarGz,
     TarXz,
     TarZst,
 }
 
+const SUFFIXES: [(&[u8], Format); 9] = [
+    (b".zip", Format::Zip),
+    (b".7z", Format::SevenZip),
+    (b".tar", Format::Tar),
+    (b".tar.gz", Format::TarGz),
+    (b".tgz", Format::TarGz),
+    (b".tar.xz", Format::TarXz),
+    (b".txz", Format::TarXz),
+    (b".tar.zst", Format::TarZst),
+    (b".tzst", Format::TarZst),
+];
+
 impl Format {
     pub fn detect(path: &Path) -> Option<Self> {
-        let name = path.file_name()?.as_bytes().to_ascii_lowercase();
-        [
-            (b".zip".as_slice(), Self::Zip),
-            (b".tar", Self::Tar),
-            (b".tar.gz", Self::TarGz),
-            (b".tgz", Self::TarGz),
-            (b".tar.xz", Self::TarXz),
-            (b".txz", Self::TarXz),
-            (b".tar.zst", Self::TarZst),
-            (b".tzst", Self::TarZst),
-        ]
-        .into_iter()
-        .find_map(|(suffix, format)| name.ends_with(suffix).then_some(format))
+        Self::split(path).map(|(_, format)| format)
+    }
+
+    /// The file name without its archive suffix, used to name an extraction folder.
+    pub fn stem(path: &Path) -> Option<&OsStr> {
+        Self::split(path).map(|(stem, _)| stem)
+    }
+
+    fn split(path: &Path) -> Option<(&OsStr, Self)> {
+        let name = path.file_name()?.as_bytes();
+        let lower = name.to_ascii_lowercase();
+        SUFFIXES.into_iter().find_map(|(suffix, format)| {
+            (lower.ends_with(suffix) && lower.len() > suffix.len()).then(|| {
+                (
+                    OsStr::from_bytes(&name[..name.len() - suffix.len()]),
+                    format,
+                )
+            })
+        })
     }
 }
 
@@ -173,7 +234,7 @@ impl Backend for Archive {
         let path = listing_path(source)?;
         let stage = tempfile::NamedTempFile::new_in(output_parent(local)?)?;
         let mut found = false;
-        self.scan(false, progress, |member| {
+        self.scan(false, true, None, progress, |member| {
             if member.path != path {
                 return Ok(None);
             }
@@ -205,7 +266,7 @@ impl Archive {
             members: Vec::new(),
             bytes: 0,
         });
-        self.scan(false, progress, |member| {
+        self.scan(false, false, None, progress, |member| {
             children.add(member);
             if let Some(candidate) = index.as_mut() {
                 candidate.bytes += member.path.capacity();
@@ -225,7 +286,7 @@ impl Archive {
     }
 
     pub fn verify(&self, progress: &mut Progress<'_>) -> io::Result<()> {
-        self.scan(true, progress, |_| Ok(None))
+        self.scan(true, true, None, progress, |_| Ok(None))
     }
 
     /// Extract into a new directory, retaining the relative paths of selected members.
@@ -233,6 +294,7 @@ impl Archive {
         &self,
         selection: &[PathBuf],
         destination: &Path,
+        password: Option<&str>,
         progress: &mut Progress<'_>,
     ) -> io::Result<()> {
         let mut selection: BTreeMap<_, _> = selection
@@ -245,7 +307,7 @@ impl Archive {
             .tempdir_in(parent)?;
         let root = stage.path().join("contents");
         fs::create_dir(&root)?;
-        self.scan(false, progress, |member| {
+        self.scan(false, true, password, progress, |member| {
             let mut selected = selection.is_empty();
             for ancestor in member.path.ancestors() {
                 if let Some(found) = selection.get_mut(ancestor) {
@@ -285,9 +347,12 @@ impl Archive {
         Ok(())
     }
 
+    /// `read` decodes member data, which extraction, download and verification need.
     fn scan(
         &self,
         verify: bool,
+        read: bool,
+        password: Option<&str>,
         progress: &mut Progress<'_>,
         mut visit: impl FnMut(&Member) -> io::Result<Option<File>>,
     ) -> io::Result<()> {
@@ -334,12 +399,17 @@ impl Archive {
                 meter.entry(&member)?;
                 let output = visit(&member)?;
                 if verify || output.is_some() {
-                    let mut data =
-                        entry.with_reader(entries.reader_mut(), ZipReadOptions::default())?;
+                    let options = ZipReadOptions::default().password(password.map(str::as_bytes));
+                    let mut data = entry
+                        .with_reader(entries.reader_mut(), options)
+                        .map_err(zip_error)?;
                     meter.copy(&mut data, output, member.size)?;
                 }
             }
             return Ok(());
+        }
+        if format == Format::SevenZip {
+            return scan_seven(file, read, password, &mut meter, visit);
         }
 
         let input: Box<dyn Read> = match format {
@@ -361,7 +431,7 @@ impl Archive {
                 decoder.window_log_max(27)?;
                 Box::new(decoder)
             }
-            Format::Zip => unreachable!(),
+            Format::Zip | Format::SevenZip => unreachable!(),
         };
         let header_budget = Cell::new(MAX_HEADER_BYTES);
         let mut tar = tar::Archive::new(TarInput {
@@ -425,6 +495,76 @@ impl Archive {
         }
         Ok(())
     }
+}
+
+/// Without `read`, only the metadata is visited, so a listing does not decompress the contents.
+fn scan_seven(
+    file: File,
+    read: bool,
+    password: Option<&str>,
+    meter: &mut Meter<'_, '_>,
+    mut visit: impl FnMut(&Member) -> io::Result<Option<File>>,
+) -> io::Result<()> {
+    let password = password.map_or_else(sevenz_rust2::Password::empty, Into::into);
+    let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+        BufReader::new(file),
+        password,
+        MAX_DECODER_KIB,
+    )
+    .map_err(seven_error)?;
+    if reader.archive().files.len() > MAX_ENTRIES {
+        return Err(invalid("Archive has too many entries"));
+    }
+    if !read {
+        for entry in &reader.archive().files {
+            let member = seven_member(entry)?;
+            meter.entry(&member)?;
+            visit(&member)?;
+        }
+        return Ok(());
+    }
+    reader.set_thread_count(threads(8) as u32);
+    let mut failure = None;
+    // Every member passes through the meter, so limits and cancellation also apply to data
+    // that is only decoded to reach later members.
+    let result = reader.for_each_entries(|entry, data| {
+        let mut copy = || -> io::Result<()> {
+            let member = seven_member(entry)?;
+            meter.entry(&member)?;
+            let output = visit(&member)?;
+            meter.copy(data, output, member.size)
+        };
+        copy().map(|_| true).map_err(|error| {
+            failure = Some(error);
+            sevenz_rust2::Error::from(io::Error::other("Archive scan stopped"))
+        })
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    result.map_err(seven_error)
+}
+
+fn seven_member(entry: &sevenz_rust2::ArchiveEntry) -> io::Result<Member> {
+    // 7-Zip on Unix stores st_mode in the high 16 bits, flagged by 0x8000.
+    let mode = (entry.has_windows_attributes && entry.windows_attributes & 0x8000 != 0)
+        .then_some((entry.windows_attributes >> 16) & 0o170000);
+    let kind = match mode {
+        _ if entry.is_anti_item => Kind::Other,
+        Some(0o120000) => Kind::Link,
+        Some(0o040000) => Kind::Directory,
+        _ if entry.is_directory => Kind::Directory,
+        Some(0o100000 | 0) | None => Kind::File,
+        _ => Kind::Other,
+    };
+    Ok(Member {
+        path: relative(Path::new(entry.name()))?,
+        kind,
+        size: entry.size(),
+        modified: entry
+            .has_last_modified_date
+            .then(|| entry.last_modified_date.into()),
+    })
 }
 
 struct TarInput<'a> {
@@ -567,16 +707,26 @@ fn output_parent(output: &Path) -> io::Result<&Path> {
     })
 }
 
+/// Create an archive. A password encrypts 7z contents and names with AES-256, and ZIP
+/// contents with AES-256 while ZIP names stay visible. Other formats cannot be encrypted.
 pub fn create(
     output: &Path,
     sources: &[PathBuf],
     level: u32,
+    password: Option<&str>,
     progress: &mut Progress<'_>,
 ) -> io::Result<()> {
     let format = Format::detect(output).ok_or_else(|| invalid("Unsupported archive format"))?;
     if sources.is_empty() || level > 9 {
         return Err(invalid(
             "Select sources and a compression level from 0 to 9",
+        ));
+    }
+    if password.is_some_and(str::is_empty)
+        || (password.is_some() && !matches!(format, Format::Zip | Format::SevenZip))
+    {
+        return Err(invalid(
+            "Only 7z and ZIP archives can be encrypted with a non-empty password",
         ));
     }
     let parent = output_parent(output)?.canonicalize()?;
@@ -615,6 +765,12 @@ pub fn create(
                     if metadata.is_dir() {
                         zip.add_directory(name, options)?;
                     } else {
+                        let options = match password {
+                            Some(password) => {
+                                options.with_aes_encryption(AesMode::Aes256, password)
+                            }
+                            None => options,
+                        };
                         let options = if level == 0 {
                             options.compression_method(CompressionMethod::Stored)
                         } else {
@@ -634,8 +790,11 @@ pub fn create(
             zip.finish()?;
         }
         Format::Tar => write_tar(file, sources, staged_identity, &mut meter)?,
+        Format::SevenZip => {
+            write_seven(file, sources, level, password, staged_identity, &mut meter)?
+        }
         Format::TarGz => {
-            let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::new(level));
+            let mut encoder = ParallelGz::new(file, level, threads(16));
             write_tar(&mut encoder, sources, staged_identity, &mut meter)?;
             encoder.finish()?;
         }
@@ -647,6 +806,7 @@ pub fn create(
         Format::TarZst => {
             let mut encoder = zstd::stream::write::Encoder::new(file, level as i32)?;
             encoder.include_checksum(true)?;
+            encoder.multithread(threads(16) as u32)?;
             write_tar(&mut encoder, sources, staged_identity, &mut meter)?;
             encoder.finish()?;
         }
@@ -655,6 +815,165 @@ pub fn create(
     stage.as_file().sync_all()?;
     stage.persist_noclobber(output)?;
     Ok(())
+}
+
+fn write_seven(
+    file: &mut File,
+    sources: &[PathBuf],
+    level: u32,
+    password: Option<&str>,
+    staged_identity: (u64, u64),
+    meter: &mut Meter<'_, '_>,
+) -> io::Result<()> {
+    use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+    // LZMA2 encoder memory per thread grows with the dictionary of the level.
+    let workers = threads(match level {
+        0..=6 => 8,
+        7 => 4,
+        8 => 2,
+        _ => 1,
+    });
+    let mut writer = sevenz_rust2::ArchiveWriter::new(file).map_err(seven_error)?;
+    let lzma2 = Lzma2Options::from_level_mt(level, workers as u32, 4 * 1024 * 1024).into();
+    writer.set_content_methods(match password {
+        Some(password) => vec![AesEncoderOptions::new(password.into()).into(), lzma2],
+        None => vec![lzma2],
+    });
+    writer.set_encrypt_header(password.is_some());
+    walk_sources(
+        sources,
+        staged_identity,
+        meter,
+        |path, input, metadata, meter| {
+            let name = path
+                .to_str()
+                .ok_or_else(|| invalid("7z file names must be UTF-8"))?;
+            let mut entry = if metadata.is_dir() {
+                sevenz_rust2::ArchiveEntry::new_directory(name)
+            } else {
+                sevenz_rust2::ArchiveEntry::new_file(name)
+            };
+            entry.has_windows_attributes = true;
+            entry.windows_attributes = (if metadata.is_dir() { 0x10 } else { 0x20 })
+                | 0x8000
+                | ((metadata.mode() & 0xffff) << 16);
+            if let Ok(modified) = sevenz_rust2::NtTime::try_from(metadata.modified()?) {
+                entry.last_modified_date = modified;
+                entry.has_last_modified_date = true;
+            }
+            if metadata.is_dir() {
+                writer
+                    .push_archive_entry::<&[u8]>(entry, None)
+                    .map_err(seven_error)?;
+                return Ok(());
+            }
+            let size = metadata.len();
+            if size > MAX_BYTES - meter.bytes {
+                return Err(invalid("Archive exceeds the expanded size limit"));
+            }
+            let mut source = TarSource {
+                input,
+                remaining: size,
+                meter,
+                interrupted: None,
+            };
+            let result = writer.push_archive_entry(entry, Some(&mut source));
+            if let Some(error) = source.interrupted {
+                return Err(error);
+            }
+            result.map_err(seven_error)?;
+            Ok(())
+        },
+    )?;
+    writer.finish()?;
+    Ok(())
+}
+
+type GzJob = (Vec<u8>, mpsc::SyncSender<io::Result<Vec<u8>>>);
+
+/// Gzip compression on worker threads. Each chunk becomes an independent gzip member, which
+/// standard gzip readers decode as one stream. At most two chunks per worker are in flight.
+struct ParallelGz<W: Write> {
+    output: W,
+    chunk: Vec<u8>,
+    jobs: Option<mpsc::SyncSender<GzJob>>,
+    pending: VecDeque<mpsc::Receiver<io::Result<Vec<u8>>>>,
+    workers: usize,
+}
+
+impl<W: Write> ParallelGz<W> {
+    fn new(output: W, level: u32, workers: usize) -> Self {
+        let (jobs, queue) = mpsc::sync_channel::<GzJob>(workers);
+        let queue = Arc::new(Mutex::new(queue));
+        for _ in 0..workers {
+            let queue = queue.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let job = queue.lock().map(|queue| queue.recv());
+                    let Ok(Ok((data, result))) = job else { break };
+                    let mut encoder =
+                        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(level));
+                    let _ = result.send(encoder.write_all(&data).and_then(|_| encoder.finish()));
+                }
+            });
+        }
+        Self {
+            output,
+            chunk: Vec::with_capacity(GZIP_CHUNK),
+            jobs: Some(jobs),
+            pending: VecDeque::new(),
+            workers,
+        }
+    }
+
+    fn submit(&mut self) -> io::Result<()> {
+        if self.pending.len() >= self.workers * 2 {
+            self.collect()?;
+        }
+        let (result, receiver) = mpsc::sync_channel(1);
+        let data = std::mem::replace(&mut self.chunk, Vec::with_capacity(GZIP_CHUNK));
+        self.jobs
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Compression finished"))?
+            .send((data, result))
+            .map_err(|_| io::Error::other("Compression worker stopped"))?;
+        self.pending.push_back(receiver);
+        Ok(())
+    }
+
+    fn collect(&mut self) -> io::Result<()> {
+        let receiver = self.pending.pop_front().expect("pending chunk");
+        let member = receiver
+            .recv()
+            .map_err(|_| io::Error::other("Compression worker stopped"))??;
+        self.output.write_all(&member)
+    }
+
+    fn finish(mut self) -> io::Result<W> {
+        if !self.chunk.is_empty() || self.pending.is_empty() {
+            self.submit()?;
+        }
+        self.jobs = None;
+        while !self.pending.is_empty() {
+            self.collect()?;
+        }
+        Ok(self.output)
+    }
+}
+
+impl<W: Write> Write for ParallelGz<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let count = data.len().min(GZIP_CHUNK - self.chunk.len());
+        self.chunk.extend_from_slice(&data[..count]);
+        if self.chunk.len() == GZIP_CHUNK {
+            self.submit()?;
+        }
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn write_tar(

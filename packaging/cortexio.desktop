@@ -7,5 +7,5 @@ Exec=cortexio %u
 Icon=cortexio
 Terminal=false
 Categories=System;FileTools;FileManager;
-MimeType=inode/directory;application/zip;application/x-tar;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;
+MimeType=inode/directory;application/zip;application/x-7z-compressed;application/x-tar;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;
 StartupNotify=true

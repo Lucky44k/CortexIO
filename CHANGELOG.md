@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Archive submenu in the item menu: compress the selection, extract archives here or into a named folder.
+- 7Z browsing, creation and extraction. AES-256 encryption for new 7Z (including names) and ZIP archives; extraction of encrypted 7Z and ZIP archives with a password prompt.
+- Multithreaded compression for 7Z, TAR.GZ and TAR.ZST.
+- Explorer/Dolphin-style interface using the system color palette, with an icon size slider.
+
 ## 0.1.0
 
 - Initial native Qt Quick desktop and Rust VFS for local, archive, SFTP and WebDAV locations.

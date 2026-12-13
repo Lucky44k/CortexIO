@@ -26,11 +26,11 @@ fn main() -> std::io::Result<()> {
     fs::remove_dir_all(&copy)?;
     let archive_path = fixture.path().join("payload.tar.zst");
     let start = Instant::now();
-    archive::create(&archive_path, sources, 3, &mut progress)?;
+    archive::create(&archive_path, sources, 3, None, &mut progress)?;
     report("512 MiB TAR.ZST creation", start)?;
     let output = fixture.path().join("extracted");
     let start = Instant::now();
-    archive::Archive { file: archive_path }.extract(&[], &output, &mut progress)?;
+    archive::Archive { file: archive_path }.extract(&[], &output, None, &mut progress)?;
     assert_eq!(fs::metadata(output.join("payload.bin"))?.len(), BYTES);
     report("512 MiB TAR.ZST extraction", start)
 }
