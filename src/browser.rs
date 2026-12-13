@@ -32,6 +32,10 @@ mod ffi {
         fn install_thumbnails();
         #[cxx_name = "thumbnailFormats"]
         fn thumbnail_formats() -> QStringList;
+        #[cxx_name = "mimeInfo"]
+        fn mime_info(name: &QString) -> QStringList;
+        #[cxx_name = "dateText"]
+        fn date_text(seconds: i64) -> QString;
     }
 
     extern "RustQt" {
@@ -47,6 +51,8 @@ mod ffi {
         #[qproperty(QString, places)]
         #[qproperty(i32, current_tab, cxx_name = "currentTab")]
         #[qproperty(i32, selection_count, cxx_name = "selectionCount")]
+        #[qproperty(QString, selection_size, cxx_name = "selectionSize")]
+        #[qproperty(QString, free_space, cxx_name = "freeSpace")]
         #[qproperty(QString, settings)]
         #[qproperty(QString, capabilities)]
         #[qproperty(QString, plugins)]
@@ -167,19 +173,33 @@ fn qlist(items: impl IntoIterator<Item = String>) -> QStringList {
 }
 
 /// A local date and time like `2026-12-13 16:58`.
+/// "Today, 21:28", "Yesterday, 09:12", else the short system date and time.
 fn date_text(time: std::time::SystemTime) -> Option<String> {
     let secs = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    let zone = cxx_qt_lib::QTimeZone::system_time_zone();
-    let date =
-        cxx_qt_lib::QDateTime::from_secs_since_epoch(i64::try_from(secs).ok()?, zone.as_ref()?);
-    Some(
-        date.format_enum(cxx_qt_lib::DateFormat::ISODate)
-            .to_string()
-            .replace('T', " ")
-            .chars()
-            .take(16)
-            .collect(),
-    )
+    Some(ffi::date_text(i64::try_from(secs).ok()?).to_string())
+}
+
+/// Icon name and type name of a file, looked up once per extension on the GUI thread.
+fn mime(entry: &Entry) -> Option<(String, String)> {
+    thread_local! {
+        static TYPES: std::cell::RefCell<HashMap<String, Option<(String, String)>>> =
+            Default::default();
+    }
+    // Names without an extension, such as Makefile, are matched as a whole.
+    let probe = match desktop::extension(entry) {
+        "" => entry.name.to_string_lossy().into_owned(),
+        extension => format!("file.{extension}"),
+    };
+    TYPES.with_borrow_mut(|types| {
+        types
+            .entry(probe)
+            .or_insert_with_key(|probe| {
+                let info = ffi::mime_info(&QString::from(probe.as_str()));
+                let mut parts = info.iter().map(|part| part.to_string());
+                Some((parts.next()?, parts.next()?))
+            })
+            .clone()
+    })
 }
 
 fn canceled(flag: &AtomicBool) -> io::Result<()> {
@@ -282,6 +302,8 @@ pub struct BrowserState {
     places: QString,
     current_tab: i32,
     selection_count: i32,
+    selection_size: QString,
+    free_space: QString,
     settings: QString,
     capabilities: QString,
     plugins: QString,
@@ -384,14 +406,13 @@ impl ffi::Browser {
             0 | -256 => q(&entry.name.to_string_lossy()),
             1 if entry.symlink => q("Symbolic link"),
             1 if entry.directory => q("Folder"),
-            1 => {
-                let ext = desktop::extension(entry);
-                if ext.is_empty() {
-                    q("File")
-                } else {
-                    q(&ext.to_uppercase())
-                }
-            }
+            1 => match mime(entry) {
+                Some((_, kind)) => q(&kind),
+                None => match desktop::extension(entry) {
+                    "" => q("File"),
+                    extension => q(&extension.to_uppercase()),
+                },
+            },
             2 => q(&entry
                 .size
                 .or_else(|| metadata.and_then(|m| m.0))
@@ -404,7 +425,7 @@ impl ffi::Browser {
                 .unwrap_or_default()),
             4 => QVariant::from(&entry.directory),
             5 => QVariant::from(&self.selected.get(row as usize).copied().unwrap_or(false)),
-            6 => q(icon(entry)),
+            6 => q(&icon(entry)),
             7 => QVariant::from(&row),
             8 if self.preferences.grid && !entry.symlink && !entry.directory => {
                 match (&self.displayed, thumbnail_format(entry)) {
@@ -806,6 +827,11 @@ impl ffi::Browser {
                     }
                 }
                 self.as_mut().rust_mut().displayed = Some(location);
+                let free = listing
+                    .free
+                    .map(|bytes| format!("{} free", size_text(bytes)))
+                    .unwrap_or_default();
+                self.as_mut().set_free_space(QString::from(free.as_str()));
                 self.as_mut().reset_rows(Some(listing));
                 crate::measure("listing-ready");
                 self.as_mut().publish_location();
@@ -846,6 +872,28 @@ impl ffi::Browser {
 
     fn selection_changed(mut self: Pin<&mut Self>, first: i32, last: i32, count: i32) {
         self.as_mut().set_selection_count(count);
+        // Only sizes already known; stat calls would block the GUI thread.
+        let mut total = Some(0u64);
+        for (row, _) in self
+            .selected
+            .iter()
+            .enumerate()
+            .filter(|(_, chosen)| **chosen)
+        {
+            let row = row as i32;
+            if let Some(entry) = self.row(row).filter(|entry| !entry.directory) {
+                let size = entry
+                    .size
+                    .or_else(|| self.metadata.get(&row).and_then(|meta| meta.0));
+                total = total.zip(size).map(|(sum, size)| sum + size);
+            }
+        }
+        let size = total
+            .filter(|&total| count > 0 && total > 0)
+            .map(size_text)
+            .unwrap_or_default();
+        self.as_mut()
+            .set_selection_size(QString::from(size.as_str()));
         if first <= last && last >= 0 {
             let parent = QModelIndex::default();
             let first = self.index(first.max(0), 0, &parent);
@@ -1260,32 +1308,14 @@ fn thumbnail_format(entry: &Entry) -> bool {
     formats.contains(&extension)
 }
 
-fn icon(entry: &Entry) -> &'static str {
+fn icon(entry: &Entry) -> String {
     if entry.directory {
-        return "folder";
+        return "folder".into();
     }
-    match desktop::extension(entry).to_ascii_lowercase().as_str() {
-        "zip" | "tar" | "gz" | "xz" | "zst" | "rar" | "7z" => "package-x-generic",
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" => "image-x-generic",
-        "mp3" | "flac" | "wav" | "ogg" => "audio-x-generic",
-        "mp4" | "mkv" | "webm" => "video-x-generic",
-        "pdf" => "application-pdf",
-        "txt" | "md" | "log" => "text-plain",
-        _ => "text-x-generic",
-    }
+    mime(entry).map_or_else(|| "text-x-generic".into(), |(icon, _)| icon)
 }
 
-fn size_text(bytes: u64) -> String {
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let exponent = ((bytes.ilog2() / 10) as usize).min(4);
-    format!(
-        "{:.1} {}",
-        bytes as f64 / (1024_f64.powi(exponent as i32)),
-        ["B", "KiB", "MiB", "GiB", "TiB"][exponent]
-    )
-}
+use desktop::size_text;
 
 impl ffi::Browser {
     fn action(mut self: Pin<&mut Self>, command: &QString, argument: &QString) {

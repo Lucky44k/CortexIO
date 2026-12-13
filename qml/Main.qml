@@ -607,18 +607,19 @@ ApplicationWindow {
                     enabled: window.capabilities.mkdir || window.capabilities.local
                 }
                 Divider { Layout.preferredHeight: 22; Layout.leftMargin: 4; Layout.rightMargin: 4 }
+                // Selection actions appear with a selection, as in Dolphin; Paste stays.
                 Tool {
                     text: "Cut (Ctrl+X)"
                     icon.name: "edit-cut"
                     display: AbstractButton.IconOnly
-                    enabled: window.capabilities.local && window.hasSelection
+                    visible: window.capabilities.local && window.hasSelection
                     onClicked: browser.action("cut", "")
                 }
                 Tool {
                     text: "Copy (Ctrl+C)"
                     icon.name: "edit-copy"
                     display: AbstractButton.IconOnly
-                    enabled: window.hasSelection
+                    visible: window.hasSelection
                     onClicked: browser.action("copy", "")
                 }
                 Tool {
@@ -632,14 +633,15 @@ ApplicationWindow {
                     text: "Rename (F2)"
                     icon.name: "edit-rename"
                     display: AbstractButton.IconOnly
-                    enabled: window.capabilities.rename && browser.selectionCount === 1
+                    visible: window.capabilities.rename && window.hasSelection
+                    enabled: browser.selectionCount === 1
                     onClicked: window.ask("rename", "Rename", "New name", files.currentItemName())
                 }
                 Tool {
                     text: window.capabilities.local ? "Move to Trash (Del)" : "Delete (Del)"
                     icon.name: "user-trash"
                     display: AbstractButton.IconOnly
-                    enabled: window.capabilities.delete && window.hasSelection
+                    visible: window.capabilities.delete && window.hasSelection
                     onClicked: window.confirmRemoval(window.capabilities.local ? "trash" : "delete")
                 }
                 Tool {
@@ -738,9 +740,31 @@ ApplicationWindow {
                                     icon.width: 22
                                     icon.height: 22
                                     checked: modelData.address === browser.address
-                                    implicitHeight: 30
+                                    readonly property bool metered: modelData.usage !== undefined
+                                    implicitHeight: metered ? 36 : 30
+                                    bottomPadding: metered ? 10 : topPadding
                                     leftPadding: 8
                                     spacing: 8
+                                    ToolTip.visible: hovered && !!modelData.detail
+                                    ToolTip.text: modelData.detail || ""
+                                    ToolTip.delay: 750
+                                    // Fill level under the device name; red above 90 %.
+                                    Rectangle {
+                                        visible: parent.metered
+                                        x: parent.leftPadding + parent.icon.width + parent.spacing
+                                        width: parent.width - x - 10
+                                        height: 3
+                                        radius: 1.5
+                                        anchors.bottom: parent.bottom
+                                        anchors.bottomMargin: 5
+                                        color: window.line
+                                        Rectangle {
+                                            width: parent.width * Math.min(1, modelData.usage || 0)
+                                            height: parent.height
+                                            radius: parent.radius
+                                            color: modelData.usage > 0.9 ? window.danger : window.accent
+                                        }
+                                    }
                                     contentItem: IconLabel {
                                         icon: parent.icon
                                         text: parent.text
@@ -1161,6 +1185,15 @@ ApplicationWindow {
                         visible: status === Image.Ready
                         Accessible.ignored: true
                     }
+                    // A hairline keeps light images apart from a light background.
+                    Rectangle {
+                        visible: thumbnail.visible
+                        anchors.centerIn: thumbnail
+                        width: thumbnail.paintedWidth + 2
+                        height: thumbnail.paintedHeight + 2
+                        color: "transparent"
+                        border.color: window.line
+                    }
                     FileIcon {
                         anchors.fill: parent
                         themeName: entry.themeName
@@ -1168,18 +1201,14 @@ ApplicationWindow {
                     }
                 }
                 LabelText {
-                    text: entry.entryName
+                    // A zero-width space lets long names wrap before the extension.
+                    text: entry.entryName.replace(/\.(?=[^.]+$)/, "\u200b.")
                     horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    maximumLineCount: 2
                     Layout.fillWidth: true
                     Layout.leftMargin: 5
                     Layout.rightMargin: 5
-                                    }
-                LabelText {
-                    text: entry.entryDirectory ? "" : entry.entrySize
-                    color: window.muted
-                    font.pixelSize: 11
-                    horizontalAlignment: Text.AlignHCenter
-                    Layout.fillWidth: true
                 }
                 Item { Layout.fillHeight: true }
             }
@@ -1251,12 +1280,17 @@ ApplicationWindow {
                 }
                 LabelText {
                     visible: window.hasSelection
-                    text: browser.selectionCount + " selected"
+                    text: browser.selectionCount + " selected" + (browser.selectionSize ? ", " + browser.selectionSize : "")
                 }
                 LabelText {
                     Layout.fillWidth: true
                     text: operationDialog.visible ? "" : browser.status
                     horizontalAlignment: Text.AlignRight
+                    color: window.muted
+                }
+                LabelText {
+                    visible: !!browser.freeSpace && !browser.busy
+                    text: browser.freeSpace
                     color: window.muted
                 }
                 ProgressBar {

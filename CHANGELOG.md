@@ -12,6 +12,10 @@
 - Thumbnails for every image format Qt reads, shared with Dolphin through the freedesktop thumbnail cache.
 - Archive indexes are kept on disk between sessions.
 - Listing caches size themselves by available memory and survive changes to other folders.
+- File icons and type names from the shared MIME database, dates as "Today" and "Yesterday" or in the system format.
+- Devices named "System", "Boot" or by label and size, with a fill level and details on hover.
+- Grid names wrap over two lines; thumbnails have a hairline frame. The status bar shows the size of the selection and the free space.
+- Cut, Copy, Rename and Delete appear in the command bar when items are selected.
 - Explorer/Dolphin-style interface using the system color palette, with an icon size slider.
 
 ## 0.1.0

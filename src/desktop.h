@@ -1,5 +1,9 @@
 #pragma once
+#include <cstdint>
+#include <QtCore/QDateTime>
+#include <QtCore/QLocale>
 #include <QtCore/QMimeData>
+#include <QtCore/QMimeDatabase>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QUrl>
 #include <QtCore/QStringList>
@@ -16,6 +20,8 @@ inline void configureIcons()
     paths.removeDuplicates();
     QIcon::setThemeSearchPaths(paths);
     QIcon::setFallbackThemeName(QStringLiteral("breeze"));
+    // Type names follow the English interface; dates use the system locale explicitly.
+    QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/CortexIO/packaging/cortexio.svg")));
 }
 
@@ -48,4 +54,30 @@ inline QStringList readClipboard()
 inline bool hasWindow()
 {
     return !QGuiApplication::topLevelWindows().isEmpty();
+}
+
+// Icon name and type name by file name only, without reading the file.
+inline QStringList mimeInfo(const QString &name)
+{
+    static const QMimeDatabase database;
+    const auto type = database.mimeTypeForFile(name, QMimeDatabase::MatchExtension);
+    if (type.isDefault())
+        return {};
+    auto icon = type.iconName();
+    if (!QIcon::hasThemeIcon(icon))
+        icon = type.genericIconName();
+    return {icon, type.comment()};
+}
+
+inline QString dateText(std::int64_t seconds)
+{
+    const auto time = QDateTime::fromSecsSinceEpoch(seconds);
+    const auto today = QDate::currentDate();
+    const auto locale = QLocale::system();
+    const auto clock = locale.toString(time.time(), QLocale::ShortFormat);
+    if (time.date() == today)
+        return QStringLiteral("Today, ") + clock;
+    if (time.date() == today.addDays(-1))
+        return QStringLiteral("Yesterday, ") + clock;
+    return locale.toString(time, QLocale::ShortFormat);
 }

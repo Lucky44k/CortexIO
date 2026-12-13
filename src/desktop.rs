@@ -129,13 +129,26 @@ pub fn places(settings: &Settings, devices: &[Value]) -> Vec<Value> {
     places
 }
 
+pub fn size_text(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let exponent = ((bytes.ilog2() / 10) as usize).min(4);
+    format!(
+        "{:.1} {}",
+        bytes as f64 / (1024_f64.powi(exponent as i32)),
+        ["B", "KiB", "MiB", "GiB", "TiB"][exponent]
+    )
+}
+
 pub fn devices() -> Vec<Value> {
     let Ok(data) = Command::new("lsblk")
         .args([
             "--json",
             "--list",
+            "--bytes",
             "--output",
-            "PATH,TYPE,FSTYPE,LABEL,MOUNTPOINTS",
+            "PATH,TYPE,FSTYPE,LABEL,MOUNTPOINTS,SIZE,FSSIZE,FSUSED",
         ])
         .output()
     else {
@@ -155,9 +168,26 @@ pub fn devices() -> Vec<Value> {
         if matches!(fs, "swap" | "crypto_LUKS" | "LVM2_member") || device["type"] == "loop" {
             return None;
         }
-        let label = device["label"].as_str().filter(|label| !label.is_empty()).or(mount).unwrap_or(path);
+        let size = device["fssize"].as_u64().or_else(|| device["size"].as_u64());
+        // Named like Dolphin and Explorer rather than by mount point.
+        let label = match (device["label"].as_str().filter(|label| !label.is_empty()), mount) {
+            (Some(label), _) => label.to_owned(),
+            (None, Some("/")) => "System".into(),
+            (None, Some("/boot" | "/efi" | "/boot/efi")) => "Boot".into(),
+            (None, _) => size.map_or_else(|| path.to_owned(), |size| format!("{} Drive", size_text(size))),
+        };
+        let used = device["fsused"].as_u64().zip(device["fssize"].as_u64()).filter(|(_, total)| *total > 0);
+        let detail = match (used, mount) {
+            (Some((used, total)), Some(mount)) => format!("{} of {} used · {path} at {mount}", size_text(used), size_text(total)),
+            (_, Some(mount)) => format!("{path} at {mount}"),
+            _ => path.to_owned(),
+        };
         let address = mount.map(|dir| display_path(Path::new(dir))).unwrap_or_else(|| format!("mount:{path}"));
-        Some(json!({"label": label,"address":address,"device":path,"mounted":mount.is_some(),"icon":"drive-harddisk","group":"Devices"}))
+        let mut place = json!({"label": label,"address":address,"device":path,"mounted":mount.is_some(),"icon":"drive-harddisk","group":"Devices","detail":detail});
+        if let Some((used, total)) = used {
+            place["usage"] = json!(used as f64 / total as f64);
+        }
+        Some(place)
     }).collect()
 }
 
@@ -404,6 +434,8 @@ pub struct Listing {
     /// When the remote server was unreachable: the time the shown listing was saved and why
     /// the server could not be used.
     pub offline: Option<(SystemTime, String)>,
+    /// Bytes available to the user on the filesystem of a local folder.
+    pub free: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -799,12 +831,17 @@ impl Reader {
             })
         });
         progress(0, None)?;
+        let free = local.as_ref().and_then(|folder| {
+            let stats = rustix::fs::statvfs(&folder.path).ok()?;
+            Some(stats.f_bavail.saturating_mul(stats.f_frsize))
+        });
         Ok(Listing {
             local,
             entries,
             order,
             trash: trashed,
             offline,
+            free,
         })
     }
 }
