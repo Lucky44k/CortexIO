@@ -1803,16 +1803,26 @@ ApplicationWindow {
         id: connection
         title: "Add network connection"
         standardButtons: Dialog.Ok | Dialog.Cancel
+        readonly property bool cleartext: /^ftp:\/\//i.test(endpoint.text.trim())
+        readonly property bool valid: connectionName.text.trim().length > 0 && endpoint.text.trim().length > 0
+            && (!cleartext || cleartextConfirmed.checked)
+        onValidChanged: {
+            const ok = standardButton(Dialog.Ok)
+            if (ok)
+                ok.enabled = valid
+        }
         onOpened: {
             connectionName.clear()
             endpoint.clear()
             username.clear()
             password.clear()
+            cleartextConfirmed.checked = false
+            standardButton(Dialog.Ok).enabled = valid
             connectionName.forceActiveFocus()
         }
         onClosed: password.clear()
         onAccepted: {
-            if (connectionName.text.trim() && endpoint.text.trim()) {
+            if (valid) {
                 browser.action("save-connection", JSON.stringify({
                     name: connectionName.text.trim(),
                     endpoint: endpoint.text.trim(),
@@ -1828,11 +1838,29 @@ ApplicationWindow {
             TextField {
                 id: endpoint
                 Layout.fillWidth: true
-                placeholderText: "sftp://host or https://host/webdav/"
+                placeholderText: "sftp://host, ftps://host, https://host/webdav/"
                 Accessible.name: "Endpoint"
             }
+            LabelText {
+                visible: connection.cleartext
+                Layout.fillWidth: true
+                Layout.maximumWidth: 400
+                wrapMode: Text.WordWrap
+                color: window.danger
+                text: "ftp:// is unencrypted: the password and all files travel in clear text. Use ftps:// when the server supports it."
+            }
+            CheckBox {
+                id: cleartextConfirmed
+                visible: connection.cleartext
+                text: "Use unencrypted FTP anyway"
+            }
             LabelText { text: "Username" }
-            TextField { id: username; Layout.fillWidth: true; Accessible.name: "Username" }
+            TextField {
+                id: username
+                Layout.fillWidth: true
+                placeholderText: /^ftps?:\/\//i.test(endpoint.text.trim()) ? "Empty for anonymous" : ""
+                Accessible.name: "Username"
+            }
             LabelText { text: "Password" }
             TextField {
                 id: password

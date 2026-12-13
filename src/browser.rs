@@ -1558,19 +1558,7 @@ impl ffi::Browser {
                         "Choose a connection name without slashes or control characters",
                     ));
                 }
-                let url = url::Url::parse(&connection.endpoint)
-                    .map_err(|_| invalid("Invalid connection URL"))?;
-                if !matches!(url.scheme(), "sftp" | "https")
-                    || url.password().is_some()
-                    || !url.username().is_empty()
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                    || url.host().is_none()
-                {
-                    return Err(invalid(
-                        "Use an sftp:// or https:// URL without inline credentials, query or fragment",
-                    ));
-                }
+                connection.validate()?;
                 self.run(
                     "Saving connection",
                     Box::new(move |progress| {

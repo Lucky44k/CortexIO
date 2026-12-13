@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod cache;
+mod ftp;
 pub mod local;
 pub mod remote;
 pub mod transfer;
