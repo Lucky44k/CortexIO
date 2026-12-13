@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CortexIO
+GenericName=File Manager
+Comment=Browse and manage local and remote files
+Exec=cortexio %u
+Icon=cortexio
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;application/zip;application/x-tar;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;
+StartupNotify=true

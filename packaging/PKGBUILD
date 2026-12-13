@@ -1,0 +1,30 @@
+pkgname=cortexio
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Linux-native file manager with a Qt Quick interface'
+arch=('x86_64')
+license=('GPL-3.0-only')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'breeze-icons' 'hicolor-icon-theme' 'glib2' 'util-linux'
+         'libssh2' 'openssl' 'xz' 'zlib' 'zstd' 'ca-certificates')
+makedepends=('rust' 'pkgconf')
+optdepends=('udisks2: mounting and unmounting drives' 'libsecret: system keyring credentials')
+# Rust's linker needs native objects in CXX-Qt's generated C++ archives.
+options=('!lto')
+
+# This local recipe builds from the CortexIO checkout containing packaging/.
+build() {
+    cd "$startdir/.."
+    cargo build --release --frozen --target-dir "$srcdir/target"
+}
+
+check() {
+    cd "$startdir/.."
+    cargo test --release --frozen --target-dir "$srcdir/target"
+}
+
+package() {
+    install -Dm755 "$srcdir/target/release/cortexio" "$pkgdir/usr/bin/cortexio"
+    install -Dm644 "$startdir/cortexio.desktop" "$pkgdir/usr/share/applications/cortexio.desktop"
+    install -Dm644 "$startdir/cortexio.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/cortexio.svg"
+    install -Dm644 "$startdir/../LICENSE" "$pkgdir/usr/share/licenses/cortexio/LICENSE"
+}

@@ -1,0 +1,712 @@
+use crate::{remote::Connection, vfs::invalid};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+use url::Url;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Settings {
+    pub grid: bool,
+    #[serde(rename = "iconSize")]
+    pub icon_size: u32,
+    pub hidden: bool,
+    pub sort: String,
+    pub descending: bool,
+    pub theme: String,
+    pub favorites: Vec<String>,
+    pub connections: Vec<Connection>,
+    pub approved: BTreeMap<String, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            grid: false,
+            icon_size: 64,
+            hidden: false,
+            sort: "name".into(),
+            descending: false,
+            theme: "system".into(),
+            favorites: vec![],
+            connections: vec![],
+            approved: BTreeMap::new(),
+        }
+    }
+}
+
+fn settings_path() -> io::Result<PathBuf> {
+    Ok(dirs::config_dir()
+        .ok_or_else(|| io::Error::other("XDG configuration directory is unavailable"))?
+        .join("cortexio/settings.json"))
+}
+
+pub fn load_settings() -> io::Result<Settings> {
+    match fs::read(settings_path()?) {
+        Ok(data) => serde_json::from_slice(&data).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn save_settings(settings: &Settings) -> io::Result<()> {
+    let path = settings_path()?;
+    let parent = path.parent().expect("settings parent");
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(&mut temporary, settings)?;
+    temporary.flush()?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
+}
+
+pub fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn file_url(path: &Path) -> String {
+    Url::from_file_path(path)
+        .map(String::from)
+        .unwrap_or_default()
+}
+
+pub fn local_path(input: &str) -> io::Result<PathBuf> {
+    if input.starts_with("file:") {
+        return Url::parse(input)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .ok_or_else(|| invalid("Invalid local file URL"));
+    }
+    if let Some(subpath) = input.strip_prefix("~/") {
+        Ok(home().join(subpath))
+    } else {
+        Ok(PathBuf::from(input))
+    }
+}
+
+fn place(label: &str, path: &Path, icon: &str, group: &str) -> Value {
+    json!({ "label": label, "address": display_path(path), "icon": icon, "group": group })
+}
+
+pub fn places(settings: &Settings, devices: &[Value]) -> Vec<Value> {
+    let mut places = vec![place("Home", &home(), "user-home", "Places")];
+    for (name, path, icon) in [
+        ("Desktop", dirs::desktop_dir(), "user-desktop"),
+        ("Documents", dirs::document_dir(), "folder-documents"),
+        ("Downloads", dirs::download_dir(), "folder-download"),
+        ("Pictures", dirs::picture_dir(), "folder-pictures"),
+        ("Music", dirs::audio_dir(), "folder-music"),
+        ("Videos", dirs::video_dir(), "folder-videos"),
+    ] {
+        if let Some(path) = path {
+            places.push(place(name, &path, icon, "Places"));
+        }
+    }
+    for url in &settings.favorites {
+        if let Ok(path) = local_path(url) {
+            let title = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            places.push(place(&title, &path, "folder-bookmark", "Favorites"));
+        }
+    }
+    places.extend(devices.iter().cloned());
+    places.push(json!({"label":"Trash","address":"trash:/","icon":"user-trash","group":"Places"}));
+    places.push(json!({"label":"Network","address":"network:/","icon":"network-workgroup","group":"Network"}));
+    places.extend(settings.connections.iter().map(|connection| {
+        json!({"label":connection.name,"address":format!("network:/{}/", connection.name),"icon":"network-server","group":"Network"})
+    }));
+    places
+}
+
+pub fn devices() -> Vec<Value> {
+    let Ok(data) = Command::new("lsblk")
+        .args([
+            "--json",
+            "--list",
+            "--output",
+            "PATH,TYPE,FSTYPE,LABEL,MOUNTPOINTS",
+        ])
+        .output()
+    else {
+        return vec![];
+    };
+    let Ok(devices) = serde_json::from_slice::<Value>(&data.stdout) else {
+        return vec![];
+    };
+    devices["blockdevices"].as_array().into_iter().flatten().filter_map(|device| {
+        let path = device["path"].as_str()?;
+        let fs = device["fstype"].as_str()?;
+        let mountpoints = device["mountpoints"].as_array();
+            let mount = mountpoints.and_then(|mountpoints| {
+                mountpoints.iter().filter_map(Value::as_str)
+                    .min_by_key(|path| path.len())
+            });
+        if matches!(fs, "swap" | "crypto_LUKS" | "LVM2_member") || device["type"] == "loop" {
+            return None;
+        }
+        let label = device["label"].as_str().filter(|label| !label.is_empty()).or(mount).unwrap_or(path);
+        let address = mount.map(|dir| display_path(Path::new(dir))).unwrap_or_else(|| format!("mount:{path}"));
+        Some(json!({"label": label,"address":address,"device":path,"mounted":mount.is_some(),"icon":"drive-harddisk","group":"Devices"}))
+    }).collect()
+}
+
+pub fn volume(action: &str, device: &str) -> io::Result<()> {
+    let path = device.strip_prefix("mount:").unwrap_or(device);
+    if !path.starts_with("/dev/") {
+        return Err(invalid("Choose a device from the sidebar"));
+    }
+    command(Command::new("udisksctl").args([action, "--block-device", path]))
+}
+
+pub fn command(command: &mut Command) -> io::Result<()> {
+    let output = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let summary: String = stderr.trim().chars().take(2048).collect();
+    if summary.is_empty() {
+        Err(io::Error::other(format!(
+            "{:?} exited with {}",
+            command.get_program(),
+            output.status
+        )))
+    } else {
+        Err(io::Error::other(summary))
+    }
+}
+
+pub fn terminal(path: &Path) -> io::Result<()> {
+    for name in [
+        "xdg-terminal-exec",
+        "konsole",
+        "kgx",
+        "alacritty",
+        "kitty",
+        "foot",
+        "gnome-terminal",
+        "xfce4-terminal",
+        "x-terminal-emulator",
+        "xterm",
+    ] {
+        match Command::new(name).current_dir(path).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "No supported terminal application is installed",
+    ))
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Manifest {
+    pub id: String,
+    pub label: String,
+    pub executable: String,
+    #[serde(default)]
+    pub arguments: Vec<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default = "one")]
+    pub min_selection: usize,
+    pub max_selection: Option<usize>,
+}
+
+fn one() -> usize {
+    1
+}
+
+pub struct Plugin {
+    pub manifest: Manifest,
+    pub fingerprint: String,
+}
+
+pub fn plugins() -> Vec<Plugin> {
+    let mut roots = vec![PathBuf::from("/usr/share/cortexio/plugins")];
+    if let Some(config) = dirs::config_dir() {
+        roots.push(config.join("cortexio/plugins"));
+    }
+    let mut found = BTreeMap::new();
+    for root in roots {
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension() != Some(OsStr::new("json"))
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                continue;
+            }
+            let mut data = Vec::new();
+            if fs::File::open(&path)
+                .and_then(|file| file.take(65_537).read_to_end(&mut data))
+                .is_err()
+                || data.len() > 65_536
+            {
+                continue;
+            }
+            if let Ok(manifest) = serde_json::from_slice::<Manifest>(&data)
+                && !manifest.id.is_empty()
+                && manifest.min_selection > 0
+                && Path::new(&manifest.executable).is_absolute()
+            {
+                found.insert(
+                    manifest.id.clone(),
+                    Plugin {
+                        manifest,
+                        fingerprint: format!("{:x}", Sha256::digest(&data)),
+                    },
+                );
+            }
+        }
+    }
+    found.into_values().collect()
+}
+
+impl Plugin {
+    pub fn enabled(&self, settings: &Settings) -> bool {
+        settings.approved.get(&self.manifest.id) == Some(&self.fingerprint)
+    }
+
+    pub fn matches<'a>(&self, paths: impl IntoIterator<Item = &'a Path>, count: usize) -> bool {
+        let m = &self.manifest;
+        count >= m.min_selection
+            && m.max_selection.is_none_or(|max| count <= max)
+            && (m.extensions.is_empty()
+                || paths.into_iter().all(|path| {
+                    path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+                        m.extensions
+                            .iter()
+                            .any(|filter| filter.eq_ignore_ascii_case(ext))
+                    })
+                }))
+    }
+
+    pub fn run(
+        &self,
+        selection: &[PathBuf],
+        progress: &mut crate::vfs::Progress<'_>,
+    ) -> io::Result<String> {
+        let mut output = tempfile::tempfile()?;
+        let mut child = Command::new(&self.manifest.executable)
+            .args(self.manifest.arguments.iter().map(OsString::from))
+            .args(selection)
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output.try_clone()?)
+            .spawn()?;
+        let status = loop {
+            if let Err(error) = progress(0, None) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+            if output.metadata()?.len() > 1024 * 1024 {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::other("Plugin output exceeded 1 MiB"));
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        use std::io::Seek;
+        output.rewind()?;
+        let mut data = Vec::new();
+        output.take(8192).read_to_end(&mut data)?;
+        let summary = format!(
+            "{} · {status}\n{}",
+            self.manifest.label,
+            String::from_utf8_lossy(&data)
+        );
+        if status.success() {
+            Ok(summary)
+        } else {
+            Err(io::Error::other(summary))
+        }
+    }
+}
+
+use crate::{
+    cache::Cache,
+    local,
+    remote::Remote,
+    vfs::{Backend, Entry, Location, Progress},
+};
+use std::{
+    cmp::Ordering,
+    os::unix::fs::MetadataExt,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, SystemTime},
+};
+
+pub struct Latest<T> {
+    slot: Mutex<(Option<T>, bool)>,
+    changed: Condvar,
+}
+
+impl<T> Default for Latest<T> {
+    fn default() -> Self {
+        Self {
+            slot: Mutex::default(),
+            changed: Condvar::new(),
+        }
+    }
+}
+
+impl<T> Latest<T> {
+    pub fn send(&self, value: T) {
+        self.slot.lock().unwrap().0 = Some(value);
+        self.changed.notify_one();
+    }
+
+    pub fn receive(&self) -> Option<T> {
+        let state = self.slot.lock().unwrap();
+        let mut state = self
+            .changed
+            .wait_while(state, |(item, closed)| item.is_none() && !*closed)
+            .unwrap();
+        state.0.take()
+    }
+
+    pub fn close(&self) {
+        self.slot.lock().unwrap().1 = true;
+        self.changed.notify_one();
+    }
+}
+
+pub struct Listing {
+    pub local: Option<LocalDirectory>,
+    pub entries: Arc<Vec<Entry>>,
+    pub order: Vec<usize>,
+    pub trash: Vec<trash::TrashItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LocalDirectory {
+    pub path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl LocalDirectory {
+    fn open(path: &Path) -> io::Result<Self> {
+        let path = path.canonicalize()?;
+        let attributes = fs::metadata(&path)?;
+        if !attributes.is_dir() {
+            return Err(invalid("The address is not a directory"));
+        }
+        Ok(Self {
+            path,
+            device: attributes.dev(),
+            inode: attributes.ino(),
+        })
+    }
+
+    pub fn validate(&self) -> io::Result<()> {
+        let actual = Self::open(&self.path)?;
+        if actual == *self {
+            Ok(())
+        } else {
+            Err(io::Error::other("Directory changed, refresh and retry"))
+        }
+    }
+}
+
+type ListingKey = (Location, bool, Option<LocalDirectory>);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ArchiveKey {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    length: u64,
+    modified: Option<SystemTime>,
+}
+
+impl ArchiveKey {
+    fn read(path: &Path) -> io::Result<Self> {
+        let m = fs::metadata(path)?;
+        Ok(Self {
+            path: path.into(),
+            device: m.dev(),
+            inode: m.ino(),
+            length: m.len(),
+            modified: m.modified().ok(),
+        })
+    }
+}
+
+const ARCHIVE_CACHE_BYTES: usize = 12 * 1024 * 1024;
+
+pub struct Reader {
+    cache: Cache<ListingKey, Vec<Entry>>,
+    archives: Cache<ArchiveKey, crate::archive::Index>,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        Self {
+            cache: Cache::new(16 * 1024 * 1024, Duration::from_secs(6)),
+            archives: Cache::new(ARCHIVE_CACHE_BYTES, Duration::from_secs(30)),
+        }
+    }
+}
+
+impl Reader {
+    #[allow(clippy::too_many_arguments)]
+    pub fn read(
+        &mut self,
+        location: &Location,
+        remote: Option<&Remote>,
+        settings: &Settings,
+        query: &str,
+        refresh: bool,
+        progress: &mut Progress<'_>,
+    ) -> io::Result<Listing> {
+        if refresh {
+            self.cache.clear();
+            self.archives.clear();
+        }
+        let metadata = matches!(settings.sort.as_str(), "size" | "modified");
+        let local = match location {
+            Location::Local(path) => Some(LocalDirectory::open(path)?),
+            _ => None,
+        };
+        let key = (location.clone(), metadata, local.clone());
+        let mut trashed = Vec::new();
+        let entries = if let Some(entries) = self.cache.get(&key) {
+            entries
+        } else {
+            let entries = match location {
+                Location::Local(_) => local::list(
+                    &local.as_ref().expect("local folder").path,
+                    metadata,
+                    progress,
+                )?,
+                Location::Archive { file, path } => {
+                    let key = ArchiveKey::read(file)?;
+                    if let Some(index) = self.archives.get(&key) {
+                        index.list(path)?
+                    } else {
+                        let archive = crate::archive::Archive { file: file.clone() };
+                        let (listing, index) =
+                            archive.list_indexed(path, ARCHIVE_CACHE_BYTES, progress)?;
+                        if let Some(index) = index
+                            && ArchiveKey::read(file)? == key
+                        {
+                            let weight = index.weight();
+                            self.archives.insert(key, Arc::new(index), weight);
+                        }
+                        listing
+                    }
+                }
+                Location::Remote { path, .. } => remote
+                    .ok_or_else(|| invalid("Connect before browsing"))?
+                    .list(path, progress)?,
+                Location::Network => settings
+                    .connections
+                    .iter()
+                    .map(|connection| Entry {
+                        inode: None,
+                        name: OsString::from(&connection.name),
+                        directory: true,
+                        symlink: false,
+                        size: None,
+                        modified: None,
+                    })
+                    .collect(),
+                Location::Trash => {
+                    trashed = trash::os_limited::list().map_err(io::Error::other)?;
+                    trashed
+                        .iter()
+                        .map(|item| Entry {
+                            inode: None,
+                            name: item.name.clone(),
+                            directory: false,
+                            symlink: false,
+                            size: None,
+                            modified: u64::try_from(item.time_deleted).ok().and_then(|secs| {
+                                SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+                            }),
+                        })
+                        .collect()
+                }
+            };
+            let entries = Arc::new(entries);
+            if !matches!(
+                location,
+                Location::Network | Location::Trash | Location::Archive { .. }
+            ) {
+                let weight = entries.capacity() * std::mem::size_of::<Entry>()
+                    + entries
+                        .iter()
+                        .map(|entry| entry.name.capacity())
+                        .sum::<usize>();
+                self.cache.insert(key, entries.clone(), weight);
+            }
+            entries
+        };
+        let query = query.to_lowercase();
+        let mut order = Vec::with_capacity(entries.len());
+        let mut sort_keys = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if index % 256 == 0 {
+                progress(index as u64, None)?;
+            }
+            if !settings.hidden
+                && !matches!(location, Location::Trash)
+                && entry.name.as_encoded_bytes().starts_with(b".")
+            {
+                sort_keys.push(String::new());
+                continue;
+            }
+            let name = entry.name.to_string_lossy().to_lowercase();
+            if query.is_empty() || name.contains(&query) {
+                order.push(index);
+            }
+            sort_keys.push(name);
+        }
+        order.sort_unstable_by(|&a, &b| {
+            let x = &entries[a];
+            let y = &entries[b];
+            y.directory.cmp(&x.directory).then_with(|| {
+                let order = match settings.sort.as_str() {
+                    "size" => x.size.cmp(&y.size),
+                    "modified" => x.modified.cmp(&y.modified),
+                    "kind" => extension(x).cmp(extension(y)),
+                    _ => Ordering::Equal,
+                }
+                .then_with(|| sort_keys[a].cmp(&sort_keys[b]))
+                .then_with(|| x.name.cmp(&y.name));
+                if settings.descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            })
+        });
+        progress(0, None)?;
+        Ok(Listing {
+            local,
+            entries,
+            order,
+            trash: trashed,
+        })
+    }
+}
+
+pub fn extension(entry: &Entry) -> &str {
+    Path::new(&entry.name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .unwrap_or("")
+}
+
+fn display_path(path: &Path) -> String {
+    path.to_str().map_or_else(|| file_url(path), str::to_owned)
+}
+
+pub fn address(location: &Location) -> String {
+    match location {
+        Location::Local(path) => display_path(path),
+        Location::Archive { file, path } => {
+            let file = file_url(file);
+            let path = file_url(&Path::new("/").join(path));
+            format!(
+                "archive:{}!{}",
+                file.trim_start_matches("file://").replace('!', "%21"),
+                path.trim_start_matches("file://").replace('!', "%21")
+            )
+        }
+        Location::Remote { connection, path } => format!("network:/{connection}{}", path.display()),
+        Location::Trash => "trash:/".into(),
+        Location::Network => "network:/".into(),
+    }
+}
+
+pub fn location(input: &str, current: &Location) -> io::Result<Location> {
+    if input == "trash:/" || input == "trash:" {
+        return Ok(Location::Trash);
+    }
+    if let Some(input) = input.strip_prefix("network:/") {
+        let (connection, path) = input.split_once('/').unwrap_or((input, ""));
+        if connection.is_empty() {
+            return Ok(Location::Network);
+        }
+        return Ok(Location::Remote {
+            connection: connection.into(),
+            path: Path::new("/").join(path.trim_start_matches('/')),
+        });
+    }
+    if let Some(input) = input.strip_prefix("archive:")
+        && let Some((file, path)) = input.rsplit_once("!/")
+    {
+        return Ok(Location::Archive {
+            file: local_path(&format!("file://{file}"))?,
+            path: local_path(&format!("file:///{path}"))?
+                .strip_prefix("/")
+                .unwrap_or(Path::new(""))
+                .into(),
+        });
+    }
+    let path = local_path(input)?;
+    if path.is_absolute() {
+        Ok(Location::Local(path))
+    } else if let Location::Local(parent) = current {
+        Ok(Location::Local(parent.join(path)))
+    } else {
+        Err(invalid("Enter a filesystem address"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn address_round_trips_native_archive_components() {
+        let path = PathBuf::from("folder!/child");
+        let archive = Location::Archive {
+            file: PathBuf::from("/tmp/file!").join(OsString::from_vec(b"archive\xff.zip".to_vec())),
+            path,
+        };
+        let address = address(&archive);
+        assert_eq!(location(&address, &Location::Network).unwrap(), archive);
+    }
+
+    #[test]
+    fn external_action_failure_is_returned_to_caller() {
+        let plugin = Plugin {
+            manifest: serde_json::from_value(json!({
+                "id":"test", "label":"test", "executable":"/usr/bin/false"
+            }))
+            .unwrap(),
+            fingerprint: "test".into(),
+        };
+        let result = plugin.run(&[PathBuf::from("/tmp/current file")], &mut |_, _| Ok(()));
+        assert!(result.unwrap_err().to_string().contains("exit status"));
+    }
+}

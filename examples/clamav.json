@@ -1,0 +1,8 @@
+{
+  "id": "org.clamav.scan",
+  "label": "Scan with ClamAV",
+  "executable": "/usr/bin/clamscan",
+  "arguments": ["--recursive", "--"],
+  "min_selection": 1,
+  "max_selection": 32
+}
