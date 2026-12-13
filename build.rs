@@ -3,6 +3,8 @@ fn main() {
     {
         use cxx_qt_build::{CxxQtBuilder, QmlModule};
         CxxQtBuilder::new_qml_module(QmlModule::new("CortexIO").qml_file("qml/Main.qml"))
+            // Thumbnails use Qt Quick's image provider classes.
+            .qt_module("Quick")
             .file("src/browser.rs")
             .qrc_resources([
                 "packaging/cortexio.svg",
