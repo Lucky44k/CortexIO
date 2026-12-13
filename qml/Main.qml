@@ -1091,8 +1091,9 @@ ApplicationWindow {
         name: folder ? "" : themeName
         source: folder ? "qrc:/qt/qml/CortexIO/icons/folder-" + (window.dark ? "dark" : "light") + ".svg" : ""
         // Breeze draws icons below 32 px as monochrome symbols; scale the colored variant down instead.
-        sourceSize.width: window.grid ? window.iconSize : 32
-        sourceSize.height: sourceSize.width
+        readonly property int edge: window.grid ? window.iconSize : 32
+        sourceSize.width: edge
+        sourceSize.height: edge
         fillMode: Image.PreserveAspectFit
         smooth: true
         mipmap: true

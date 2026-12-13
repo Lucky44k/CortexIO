@@ -2,6 +2,7 @@ pkgname=cortexio
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Linux-native file manager with a Qt Quick interface'
+url='https://github.com/Lucky44k/CortexIO'
 arch=('x86_64')
 license=('GPL-3.0-only')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'breeze-icons' 'hicolor-icon-theme' 'glib2' 'util-linux'
