@@ -8,5 +8,6 @@ fn main() {
             .include_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
             .build();
         println!("cargo:rerun-if-changed=src/desktop.h");
+        println!("cargo:rerun-if-changed=src/thumbnails.h");
     }
 }

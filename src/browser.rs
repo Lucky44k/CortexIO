@@ -28,6 +28,10 @@ mod ffi {
         fn has_window() -> bool;
         #[cxx_name = "configureIcons"]
         fn configure_icons();
+        #[cxx_name = "installThumbnails"]
+        fn install_thumbnails();
+        #[cxx_name = "thumbnailFormats"]
+        fn thumbnail_formats() -> QStringList;
     }
 
     extern "RustQt" {
@@ -114,7 +118,7 @@ use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QStringList, QVariant,
     QVector,
 };
-pub use ffi::{configure_icons, has_window};
+pub use ffi::{configure_icons, has_window, install_thumbnails};
 use notify::{RecursiveMode, Watcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -122,7 +126,7 @@ use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
     fs, io,
-    os::unix::fs::MetadataExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     pin::Pin,
     process::Command,
@@ -402,18 +406,24 @@ impl ffi::Browser {
             5 => QVariant::from(&self.selected.get(row as usize).copied().unwrap_or(false)),
             6 => q(icon(entry)),
             7 => QVariant::from(&row),
-            8 if self.preferences.grid
-                && !entry.symlink
-                && !entry.directory
-                && matches!(
-                    desktop::extension(entry).to_ascii_lowercase().as_str(),
-                    "jpg" | "jpeg" | "png" | "webp" | "gif"
-                ) =>
-            {
-                if let Some(Location::Local(parent)) = &self.displayed {
-                    q(&desktop::file_url(&parent.join(&entry.name)))
-                } else {
-                    q("")
+            8 if self.preferences.grid && !entry.symlink && !entry.directory => {
+                match (&self.displayed, thumbnail_format(entry)) {
+                    (Some(Location::Local(parent)), true) => {
+                        let path = parent.join(&entry.name);
+                        let modified = entry
+                            .modified
+                            .or_else(|| metadata.and_then(|m| m.1))
+                            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                            .map_or(0, |time| time.as_secs());
+                        let hex: String = path
+                            .as_os_str()
+                            .as_bytes()
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect();
+                        q(&format!("image://thumb/{hex}/{modified}"))
+                    }
+                    _ => q(""),
                 }
             }
             8 => q(""),
@@ -1235,6 +1245,19 @@ fn tab_name(location: &Location) -> String {
         Location::Trash => "Trash".into(),
         Location::Network => "Network".into(),
     }
+}
+
+/// Whether Qt reads the file as an image; asked once, on the GUI thread.
+fn thumbnail_format(entry: &Entry) -> bool {
+    static FORMATS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let formats = FORMATS.get_or_init(|| {
+        ffi::thumbnail_formats()
+            .iter()
+            .map(|format| format.to_string())
+            .collect()
+    });
+    let extension = desktop::extension(entry).to_ascii_lowercase();
+    formats.contains(&extension)
 }
 
 fn icon(entry: &Entry) -> &'static str {

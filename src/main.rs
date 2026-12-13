@@ -19,6 +19,7 @@ fn main() -> std::process::ExitCode {
         eprintln!("CortexIO could not load its main window");
         return std::process::ExitCode::FAILURE;
     }
+    browser::install_thumbnails();
     cortexio::desktop_loaded();
     let code = app.as_mut().expect("Qt application").exec();
     drop(engine);

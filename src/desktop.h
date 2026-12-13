@@ -6,6 +6,7 @@
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QIcon>
+#include "thumbnails.h"
 
 inline void configureIcons()
 {

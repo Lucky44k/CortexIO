@@ -1152,8 +1152,10 @@ ApplicationWindow {
                         id: thumbnail
                         anchors.fill: parent
                         source: entry.entryThumbnail
-                        sourceSize.width: 128
-                        sourceSize.height: 128
+                        // 128 px thumbnails, or the 256 px size where icons are larger on screen.
+                        readonly property int edge: (window.iconSize + 8) * Screen.devicePixelRatio > 128 ? 256 : 128
+                        sourceSize.width: edge
+                        sourceSize.height: edge
                         asynchronous: true
                         fillMode: Image.PreserveAspectFit
                         visible: status === Image.Ready
