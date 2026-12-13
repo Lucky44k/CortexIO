@@ -1352,6 +1352,11 @@ ApplicationWindow {
             onTriggered: browser.action("paste", "")
         }
         MenuItem {
+            text: "New folder…"
+            enabled: window.capabilities.mkdir || window.capabilities.local
+            onTriggered: window.ask("mkdir", "New folder", "Folder name", "")
+        }
+        MenuItem {
             text: "Move to Trash…"
             visible: window.capabilities.local
             enabled: window.hasSelection

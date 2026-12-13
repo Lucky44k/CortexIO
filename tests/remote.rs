@@ -132,8 +132,9 @@ fn round_trip_through_remote_endpoint() {
         remote.delete(Path::new("../outside")).unwrap_err().kind(),
         ErrorKind::InvalidInput
     );
-    remote.delete(&renamed).unwrap();
-    remote.delete(&dir).unwrap();
+    remote.mkdir(&dir.join("nested")).unwrap();
+    Backend::delete(&remote, &dir, progress).unwrap();
+    assert!(remote.list(&dir, progress).is_err());
 }
 
 #[test]

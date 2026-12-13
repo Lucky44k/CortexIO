@@ -1505,6 +1505,34 @@ impl ffi::Browser {
                     self.set_status(QString::from(text));
                 }
             }
+            "drop" if matches!(self.path(), Location::Remote { .. }) => {
+                let drop: DropPayload = decode(arg)?;
+                if drop.moving {
+                    return Err(invalid(
+                        "Moving into network locations is not supported; copy instead",
+                    ));
+                }
+                let sources = drop
+                    .urls
+                    .iter()
+                    .map(|url| local_url(url))
+                    .collect::<io::Result<Vec<_>>>()?;
+                let Location::Remote { connection, path } = self.path().clone() else {
+                    unreachable!()
+                };
+                let destination = self
+                    .row(drop.target)
+                    .filter(|entry| entry.directory)
+                    .map_or_else(|| path.clone(), |entry| path.join(&entry.name));
+                let to = Endpoint::Remote(self.connection(&connection)?);
+                self.as_mut().start_transfer(PendingTransfer {
+                    from: Endpoint::Local,
+                    to,
+                    sources,
+                    destination,
+                    state: Arc::default(),
+                })?;
+            }
             "paste" | "paste-skip" | "paste-keep" | "drop" => {
                 let snapshot = self.local_snapshot()?.clone();
                 let parent = &snapshot.path;
@@ -1538,13 +1566,6 @@ impl ffi::Browser {
                         )
                     }
                     "drop" => {
-                        #[derive(Deserialize)]
-                        struct DropPayload {
-                            urls: Vec<String>,
-                            target: i32,
-                            #[serde(rename = "move")]
-                            moving: bool,
-                        }
                         let drop: DropPayload = decode(arg)?;
                         let files = drop
                             .urls
@@ -1679,11 +1700,20 @@ impl ffi::Browser {
                     self.as_mut().rust_mut().sessions.remove(&connection);
                     if action == "forget-connection" {
                         if let Ok(config) = self.connection(&connection) {
+                            // The keyring entry is keyed by endpoint and username.
+                            let shared = self.preferences.connections.iter().any(|entry| {
+                                entry.name != config.name
+                                    && entry.endpoint == config.endpoint
+                                    && entry.username == config.username
+                            });
                             // Saved listings and offline copies belong to the connection; they
                             // can be large, so they are removed off the GUI thread.
                             self.as_mut().run(
                                 "Removing offline copies",
                                 Box::new(move |_| {
+                                    if !shared {
+                                        config.clear_password()?;
+                                    }
                                     offline::forget(&config)?;
                                     Ok(JobResult::default())
                                 }),
@@ -2514,6 +2544,14 @@ fn side(remote: &Option<Remote>) -> transfer::Side<'_> {
     remote
         .as_ref()
         .map_or(transfer::Side::Local, transfer::Side::Remote)
+}
+
+#[derive(Deserialize)]
+struct DropPayload {
+    urls: Vec<String>,
+    target: i32,
+    #[serde(rename = "move")]
+    moving: bool,
 }
 
 #[derive(Clone)]

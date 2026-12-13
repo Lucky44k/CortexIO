@@ -114,6 +114,19 @@ impl Connection {
         Ok(())
     }
 
+    /// Remove the stored password, if any.
+    pub fn clear_password(&self) -> io::Result<()> {
+        let endpoint = self.url()?;
+        if self.username.is_empty() {
+            return Ok(());
+        }
+        match self.keyring("clear", &endpoint).status() {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Check the endpoint and username before saving a connection.
     pub fn validate(&self) -> io::Result<()> {
         self.url().map(drop)
@@ -410,6 +423,37 @@ impl Backend for Remote {
 
     fn delete(&self, path: &Path, progress: &mut Progress<'_>) -> io::Result<()> {
         progress(0, None)?;
+        // WebDAV removes a collection with its contents; the others remove only empty folders.
+        if matches!(self.0, Transport::Dav(_)) {
+            return Remote::delete(self, path);
+        }
+        // The folder listing tells symlinks apart, so links are removed, never followed.
+        let name = path
+            .file_name()
+            .ok_or_else(|| invalid("Expected an entry name"))?;
+        let entry = self
+            .list(path.parent().unwrap_or_else(|| Path::new("")), progress)?
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.delete_tree(path, entry.directory && !entry.symlink, progress)
+    }
+}
+
+impl Remote {
+    fn delete_tree(
+        &self,
+        path: &Path,
+        directory: bool,
+        progress: &mut Progress<'_>,
+    ) -> io::Result<()> {
+        progress(0, None)?;
+        if directory {
+            for child in Backend::list(self, path, progress)? {
+                let folder = child.directory && !child.symlink;
+                self.delete_tree(&path.join(&child.name), folder, progress)?;
+            }
+        }
         Remote::delete(self, path)
     }
 }
