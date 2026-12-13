@@ -8,6 +8,10 @@
 - FTP/FTPS and SMB connections; copy and paste between local folders and connections, including server to server.
 - Folder transfers with Resume and Discard after a lost connection.
 - Offline listings for visited network folders and read-only offline copies.
+- Local copies use reflinks (btrfs, XFS) or in-kernel copies, and flush once before publishing instead of once per file.
+- Thumbnails for every image format Qt reads, shared with Dolphin through the freedesktop thumbnail cache.
+- Archive indexes are kept on disk between sessions.
+- Listing caches size themselves by available memory and survive changes to other folders.
 - Explorer/Dolphin-style interface using the system color palette, with an icon size slider.
 
 ## 0.1.0
