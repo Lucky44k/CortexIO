@@ -358,7 +358,7 @@ use std::{
     cmp::Ordering,
     os::unix::fs::MetadataExt,
     sync::{Arc, Condvar, Mutex},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub struct Latest<T> {
@@ -437,7 +437,8 @@ impl LocalDirectory {
     }
 }
 
-type ListingKey = (Location, bool, Option<LocalDirectory>);
+/// The folder modification time changes with its names, so a name listing stays valid.
+type ListingKey = (Location, bool, Option<LocalDirectory>, Option<SystemTime>);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ArchiveKey {
@@ -542,20 +543,58 @@ fn prune(folder: &Path, limit: u64) -> io::Result<()> {
 }
 
 const INDEX_STORE_BYTES: u64 = 64 * 1024 * 1024;
-const ARCHIVE_CACHE_BYTES: usize = 12 * 1024 * 1024;
+const MIB: usize = 1024 * 1024;
+/// Listings whose sizes or dates may change without touching the folder, and remote ones.
+const SHORT_LIFETIME: Duration = Duration::from_secs(6);
+/// Name listings keyed by folder modification time, and archives keyed by file identity.
+const LONG_LIFETIME: Duration = Duration::from_secs(600);
 
 pub struct Reader {
     cache: Cache<ListingKey, Vec<Entry>>,
     archives: Cache<ArchiveKey, crate::archive::Index>,
+    archive_budget: usize,
+    adapted: Option<Instant>,
 }
 
 impl Default for Reader {
     fn default() -> Self {
         Self {
-            cache: Cache::new(16 * 1024 * 1024, Duration::from_secs(6)),
-            archives: Cache::new(ARCHIVE_CACHE_BYTES, Duration::from_secs(30)),
+            cache: Cache::new(16 * MIB),
+            archives: Cache::new(12 * MIB),
+            archive_budget: 12 * MIB,
+            adapted: None,
         }
     }
+}
+
+/// Total and available memory in bytes.
+fn memory() -> Option<(u64, u64)> {
+    let info = fs::read_to_string("/proc/meminfo").ok()?;
+    let field = |name: &str| {
+        info.lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| {
+                rest.trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .map(|kib| kib * 1024)
+    };
+    Some((field("MemTotal:")?, field("MemAvailable:")?))
+}
+
+/// A cache budget of 1/256 of the available memory within `low..=high`, and `low` while less
+/// than a tenth of the memory is available.
+fn budget(memory: (u64, u64), low: usize, high: usize) -> usize {
+    let (total, available) = memory;
+    if available < total / 10 {
+        return low;
+    }
+    usize::try_from(available / 256)
+        .unwrap_or(high)
+        .clamp(low, high)
 }
 
 impl Reader {
@@ -569,16 +608,35 @@ impl Reader {
         refresh: bool,
         progress: &mut Progress<'_>,
     ) -> io::Result<Listing> {
+        // Other folders stay valid through their modification time or short lifetime, and
+        // archives through their identity.
         if refresh {
-            self.cache.clear();
-            self.archives.clear();
+            self.cache.retain(|key| &key.0 != location);
+        }
+        if self
+            .adapted
+            .is_none_or(|time| time.elapsed() > Duration::from_secs(5))
+            && let Some(memory) = memory()
+        {
+            self.adapted = Some(Instant::now());
+            self.cache.set_limit(budget(memory, 4 * MIB, 64 * MIB));
+            self.archive_budget = budget(memory, 4 * MIB, 32 * MIB);
+            self.archives.set_limit(self.archive_budget);
         }
         let metadata = matches!(settings.sort.as_str(), "size" | "modified");
         let local = match location {
             Location::Local(path) => Some(LocalDirectory::open(path)?),
             _ => None,
         };
-        let key = (location.clone(), metadata, local.clone());
+        let modified = local
+            .as_ref()
+            .and_then(|folder| fs::metadata(&folder.path).ok()?.modified().ok());
+        let lifetime = if modified.is_some() && !metadata {
+            LONG_LIFETIME
+        } else {
+            SHORT_LIFETIME
+        };
+        let key = (location.clone(), metadata, local.clone(), modified);
         let mut trashed = Vec::new();
         let mut offline = None;
         let entries = if let Some(entries) = self
@@ -601,19 +659,21 @@ impl Reader {
                     } else if let Some(index) = key.load() {
                         let listing = index.list(path)?;
                         let weight = index.weight();
-                        self.archives.insert(key, Arc::new(index), weight);
+                        self.archives
+                            .insert(key, Arc::new(index), weight, LONG_LIFETIME);
                         listing
                     } else {
                         let archive = crate::archive::Archive { file: file.clone() };
                         let (listing, index) =
-                            archive.list_indexed(path, ARCHIVE_CACHE_BYTES, progress)?;
+                            archive.list_indexed(path, self.archive_budget, progress)?;
                         if let Some(index) = index
                             && ArchiveKey::read(file)? == key
                         {
                             // The saved copy is a convenience; a failed save is no error.
                             let _ = key.save(&index);
                             let weight = index.weight();
-                            self.archives.insert(key, Arc::new(index), weight);
+                            self.archives
+                                .insert(key, Arc::new(index), weight, LONG_LIFETIME);
                         }
                         listing
                     }
@@ -695,7 +755,7 @@ impl Reader {
                         .iter()
                         .map(|entry| entry.name.capacity())
                         .sum::<usize>();
-                self.cache.insert(key, entries.clone(), weight);
+                self.cache.insert(key, entries.clone(), weight, lifetime);
             }
             entries
         };
@@ -827,6 +887,30 @@ mod tests {
         };
         let address = address(&archive);
         assert_eq!(location(&address, &Location::Network).unwrap(), archive);
+    }
+
+    #[test]
+    fn cached_name_listings_follow_the_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let location = Location::Local(folder.path().into());
+        let mut reader = Reader::default();
+        let mut read = || {
+            reader
+                .read(
+                    &location,
+                    None,
+                    &Settings::default(),
+                    "",
+                    false,
+                    &mut |_, _| Ok(()),
+                )
+                .unwrap()
+                .entries
+                .len()
+        };
+        assert_eq!(read(), 0);
+        fs::write(folder.path().join("new"), "").unwrap();
+        assert_eq!(read(), 1);
     }
 
     #[test]
