@@ -205,7 +205,7 @@ impl Connection {
     }
 
     fn keyring(&self, operation: &str, endpoint: &Url) -> Command {
-        let mut command = Command::new("secret-tool");
+        let mut command = crate::desktop::host_command("secret-tool");
         command.arg(operation);
         if operation == "store" {
             command.arg("--label=CortexIO remote connection");

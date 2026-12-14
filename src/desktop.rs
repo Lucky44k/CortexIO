@@ -218,12 +218,24 @@ pub fn devices() -> Vec<Value> {
     }).collect()
 }
 
+pub fn host_command(program: &str) -> Command {
+    if Path::new("/.flatpak-info").exists() {
+        let mut command = Command::new("flatpak-spawn");
+        command.args(["--host", program]);
+        command
+    } else {
+        Command::new(program)
+    }
+}
+
 pub fn volume(action: &str, device: &str) -> io::Result<()> {
     let path = device.strip_prefix("mount:").unwrap_or(device);
     if !path.starts_with("/dev/") {
         return Err(invalid("Choose a device from the sidebar"));
     }
-    command(Command::new("udisksctl").args([action, "--block-device", path]))
+    let mut cmd = host_command("udisksctl");
+    cmd.args([action, "--block-device", path]);
+    command(&mut cmd)
 }
 
 pub fn command(command: &mut Command) -> io::Result<()> {
@@ -248,8 +260,13 @@ pub fn command(command: &mut Command) -> io::Result<()> {
 }
 
 pub fn terminal_icon() -> &'static str {
+    let in_flatpak = Path::new("/.flatpak-info").exists();
     let path_var = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::env::split_paths(&path_var).collect::<Vec<_>>();
+    let mut dirs = std::env::split_paths(&path_var).collect::<Vec<_>>();
+    if in_flatpak {
+        dirs.push(PathBuf::from("/run/host/usr/bin"));
+        dirs.push(PathBuf::from("/run/host/bin"));
+    }
     for (bin, icon) in [
         ("konsole", "konsole"),
         ("alacritty", "Alacritty"),
@@ -267,6 +284,7 @@ pub fn terminal_icon() -> &'static str {
 }
 
 pub fn terminal(path: &Path) -> io::Result<()> {
+    let in_flatpak = Path::new("/.flatpak-info").exists();
     for name in [
         "xdg-terminal-exec",
         "konsole",
@@ -279,7 +297,18 @@ pub fn terminal(path: &Path) -> io::Result<()> {
         "x-terminal-emulator",
         "xterm",
     ] {
-        match Command::new(name).current_dir(path).spawn() {
+        let mut cmd = if in_flatpak {
+            let mut c = Command::new("flatpak-spawn");
+            c.arg("--host");
+            c.arg(format!("--directory={}", path.display()));
+            c.arg(name);
+            c
+        } else {
+            let mut c = Command::new(name);
+            c.current_dir(path);
+            c
+        };
+        match cmd.spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || {
                     let _ = child.wait();
