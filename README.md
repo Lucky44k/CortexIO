@@ -18,17 +18,22 @@ Built with Rust and Qt 6 Quick, with the familiar layout of Windows Explorer and
 
 ## Install (Flatpak)
 
-CortexIO is distributed primarily as a Flatpak (`io.github.lucky44k.CortexIO`) using the KDE 6.11 runtime with full host filesystem, network, SSH agent, keyring, and UDisks2 permissions. GitHub hosts the source code only.
+CortexIO is distributed as a GPG-signed Flatpak (`io.github.lucky44k.CortexIO`) via GitHub Pages. GitHub hosts the source code only.
 
-Build and install locally with `flatpak-builder`:
+```sh
+flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak remote-add --if-not-exists --user cortexio https://lucky44k.github.io/CortexIO/cortexio.flatpakrepo
+flatpak install --user cortexio io.github.lucky44k.CortexIO
+```
+
+Update anytime with `flatpak update` (or your desktop software center). After installing, CortexIO can be chosen as file manager and archive manager in your desktop's default applications.
+
+To build the Flatpak locally from source:
 
 ```sh
 flatpak install --user flathub org.kde.Platform//6.11 org.kde.Sdk//6.11 org.freedesktop.Sdk.Extension.rust-stable//25.08
 flatpak-builder --user --install --force-clean build-dir packaging/io.github.lucky44k.CortexIO.yml
-flatpak run io.github.lucky44k.CortexIO
 ```
-
-After installing, CortexIO can be chosen as file manager and archive manager in your desktop's default applications.
 
 ## Usage
 
