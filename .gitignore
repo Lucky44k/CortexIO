@@ -2,6 +2,8 @@
 /pkg/
 /packaging/src/
 /packaging/pkg/
+/.flatpak-builder/
+/build-dir/
 *.pkg.tar.*
 
 /.qmlls.ini

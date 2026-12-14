@@ -1,0 +1,74 @@
+app-id: io.github.lucky44k.CortexIO
+runtime: org.kde.Platform
+runtime-version: '6.11'
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: cortexio
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=network
+  - --filesystem=host
+  - --socket=ssh-auth
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.UDisks2
+  - --talk-name=org.freedesktop.Flatpak
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+  env:
+    CARGO_HOME: /run/build/cortexio/cargo
+
+modules:
+  - name: libssh2
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DBUILD_SHARED_LIBS=ON
+      - -DBUILD_EXAMPLES=OFF
+      - -DBUILD_TESTING=OFF
+    sources:
+      - type: archive
+        url: https://www.libssh2.org/download/libssh2-1.11.1.tar.gz
+        sha256: d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7
+
+  - name: samba-client
+    buildsystem: autotools
+    config-opts:
+      - --without-ad-dc
+      - --without-ads
+      - --without-ldap
+      - --without-pam
+      - --without-systemd
+      - --without-json
+      - --without-libarchive
+      - --without-acl-support
+      - --without-fam
+      - --without-regedit
+      - --without-gpgme
+      - --disable-python
+      - --without-libtracker-sparql
+    build-commands:
+      - make -j$FLATPAK_BUILDER_N_JOBS libsmbclient
+      - make install-libsmbclient
+    sources:
+      - type: archive
+        url: https://download.samba.org/pub/samba/stable/samba-4.21.4.tar.gz
+        sha256: b30c3b659d8f44483a735174a87314a35364a852668f634b196e71c5eb1f732c
+
+  - name: cortexio
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --locked
+      - install -Dm755 target/release/cortexio /app/bin/cortexio
+      - install -Dm644 packaging/io.github.lucky44k.CortexIO.desktop /app/share/applications/io.github.lucky44k.CortexIO.desktop
+      - install -Dm644 packaging/io.github.lucky44k.CortexIO.metainfo.xml /app/share/metainfo/io.github.lucky44k.CortexIO.metainfo.xml
+      - install -Dm644 packaging/cortexio.svg /app/share/icons/hicolor/scalable/apps/io.github.lucky44k.CortexIO.svg
+    sources:
+      - type: dir
+        path: ..

@@ -16,17 +16,19 @@ Built with Rust and Qt 6 Quick, with the familiar layout of Windows Explorer and
 
 ![Icon view in light mode](docs/screenshots/icons-light.png)
 
-## Install
+## Install (Flatpak)
 
-Download the package for your system from the [latest release](https://github.com/Lucky44k/CortexIO/releases/latest).
+CortexIO is distributed primarily as a Flatpak (`io.github.lucky44k.CortexIO`) using the KDE 6.11 runtime with full host filesystem, network, SSH agent, keyring, and UDisks2 permissions. GitHub hosts the source code only.
 
-| System | Package | Install |
-|---|---|---|
-| Arch Linux, CachyOS, Manjaro | `cortexio-0.1.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U cortexio-0.1.1-1-x86_64.pkg.tar.zst` |
-| Fedora | `cortexio-0.1.1-1.fc43.x86_64.rpm` | `sudo dnf install ./cortexio-0.1.1-1.fc43.x86_64.rpm` |
-| Other distributions | `cortexio-0.1.1-x86_64-linux.tar.gz` | extract, then `./install.sh` (current user only) |
+Build and install locally with `flatpak-builder`:
 
-The archive is built on Arch Linux and needs a similarly current system: glibc 2.39, OpenSSL 4, Qt 6 (base, declarative, svg, wayland), libssh2, smbclient, xz, zlib and zstd. `./install.sh --uninstall` removes it again. After installing, CortexIO can be chosen as file manager and archive manager in your desktop's default applications.
+```sh
+flatpak install --user flathub org.kde.Platform//6.11 org.kde.Sdk//6.11 org.freedesktop.Sdk.Extension.rust-stable//25.08
+flatpak-builder --user --install --force-clean build-dir packaging/io.github.lucky44k.CortexIO.yml
+flatpak run io.github.lucky44k.CortexIO
+```
+
+After installing, CortexIO can be chosen as file manager and archive manager in your desktop's default applications.
 
 ## Usage
 
@@ -53,7 +55,7 @@ cargo build --release --locked
 ./target/release/cortexio
 ```
 
-`makepkg` in `packaging/` builds the Arch package. Run the tests with `cargo test --locked`.
+Run the tests with `cargo test --locked`.
 
 ## License
 

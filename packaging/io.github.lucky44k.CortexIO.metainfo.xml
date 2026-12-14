@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lucky44k.CortexIO</id>
+  <name>CortexIO</name>
+  <summary>Fast, Linux-native file manager for local folders, archives and network shares</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description>
+    <p>
+      CortexIO is a fast, Linux-native file manager built with Rust and Qt 6 Quick.
+      It opens local folders, ZIP/7Z/TAR archives, and SFTP, FTP(S), SMB, and WebDAV
+      connections in a single tabbed interface with breadcrumbs, search, resumable
+      transfers, and offline browsing.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.lucky44k.CortexIO.desktop</launchable>
+  <url type="homepage">https://github.com/Lucky44k/CortexIO</url>
+  <provides>
+    <binary>cortexio</binary>
+  </provides>
+</component>
