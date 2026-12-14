@@ -48,6 +48,7 @@ mod ffi {
         #[qproperty(bool, operation_active, cxx_name = "operationActive")]
         #[qproperty(f64, progress)]
         #[qproperty(QStringList, tabs)]
+        #[qproperty(QStringList, tab_icons, cxx_name = "tabIcons")]
         #[qproperty(QString, places)]
         #[qproperty(i32, current_tab, cxx_name = "currentTab")]
         #[qproperty(i32, selection_count, cxx_name = "selectionCount")]
@@ -299,6 +300,7 @@ pub struct BrowserState {
     operation_active: bool,
     progress: f64,
     tabs: QStringList,
+    tab_icons: QStringList,
     places: QString,
     current_tab: i32,
     selection_count: i32,
@@ -679,7 +681,15 @@ impl ffi::Browser {
 
     fn publish_preferences(mut self: Pin<&mut Self>, save: bool) {
         let prefs = &self.preferences;
-        let view = json!({"grid":prefs.grid,"iconSize":prefs.icon_size,"hidden":prefs.hidden,"sort":prefs.sort,"descending":prefs.descending,"theme":prefs.theme});
+        let view = json!({
+            "grid": prefs.grid,
+            "iconSize": prefs.icon_size,
+            "hidden": prefs.hidden,
+            "sort": prefs.sort,
+            "descending": prefs.descending,
+            "theme": prefs.theme,
+            "hiddenContextActions": prefs.hidden_context_actions,
+        });
         let places = Value::Array(desktop::places(prefs, &self.devices)).to_string();
         if save && let Some(queue) = &self.saves {
             queue.send(prefs.clone());
@@ -706,6 +716,11 @@ impl ffi::Browser {
     fn publish_location(mut self: Pin<&mut Self>) {
         let address = desktop::address(self.path());
         let tabs = qlist(self.histories.iter().map(|tab| tab_name(tab.location())));
+        let tab_icons = qlist(
+            self.histories
+                .iter()
+                .map(|tab| desktop::location_icon(tab.location()).to_string()),
+        );
         let local = matches!(self.path(), Location::Local(_));
         let archive = matches!(self.path(), Location::Archive { .. });
         let remote = matches!(self.path(), Location::Remote { .. });
@@ -725,9 +740,10 @@ impl ffi::Browser {
         let forward = tab.index + 1 < tab.history.len();
         let up = !matches!(self.path(), Location::Local(path) if path.parent().is_none());
         let caps = json!({"back":back,"forward":forward,"up":up,"local":local,"archive":archive,"remote":remote,"trash":trash,"network":network,
-            "download":caps.download,"upload":caps.upload,"mkdir":caps.mkdir,"rename":caps.rename,"delete":caps.delete || trash});
+            "download":caps.download,"upload":caps.upload,"mkdir":caps.mkdir,"rename":caps.rename,"delete":caps.delete || trash,"terminalIcon":desktop::terminal_icon()});
         self.as_mut().set_address(QString::from(address.as_str()));
         self.as_mut().set_tabs(tabs);
+        self.as_mut().set_tab_icons(tab_icons);
         self.set_capabilities(QString::from(caps.to_string().as_str()));
     }
 
@@ -1483,6 +1499,23 @@ impl ffi::Browser {
                 if matches!(action, "sort" | "descending" | "hidden") {
                     self.request(false, false);
                 }
+            }
+            "toggle-context-item" => {
+                let mut state = self.as_mut().rust_mut();
+                let hidden = &mut state.preferences.hidden_context_actions;
+                if let Some(index) = hidden.iter().position(|id| id == arg) {
+                    hidden.remove(index);
+                } else {
+                    hidden.push(arg.into());
+                }
+                self.as_mut().publish_preferences(true);
+            }
+            "edit-settings" => {
+                let path = desktop::settings_path()?;
+                if !path.exists() {
+                    desktop::save_settings(&self.preferences)?;
+                }
+                desktop::command(std::process::Command::new("xdg-open").arg(&path))?;
             }
             "toggle-bookmark" => {
                 let url = desktop::file_url(&self.local_snapshot()?.path);

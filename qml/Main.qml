@@ -29,8 +29,12 @@ ApplicationWindow {
     readonly property bool dark: preferences.theme === "dark" || (preferences.theme !== "light" && systemDark)
     // The system palette is used unless an explicit theme contradicts it; then Breeze colors apply.
     readonly property bool followSystem: dark === systemDark
-    readonly property color canvas: followSystem ? system.base : dark ? "#141618" : "#ffffff"
-    readonly property color chrome: followSystem ? system.window : dark ? "#202326" : "#eff0f1"
+    readonly property color canvas: followSystem
+        ? (dark ? Qt.darker(system.base, 1.1) : system.base)
+        : (dark ? "#121417" : "#ffffff")
+    readonly property color chrome: followSystem
+        ? (dark ? Qt.lighter(system.window, 1.22) : Qt.darker(system.window, 1.04))
+        : (dark ? "#25292e" : "#e6e8ea")
     readonly property color sidebar: chrome
     readonly property color ink: followSystem ? system.text : dark ? "#fcfcfc" : "#232629"
     // Nordic green, more saturated than Nord frost #8fbcbb; a deeper shade for light backgrounds.
@@ -44,8 +48,26 @@ ApplicationWindow {
     readonly property int iconSize: Math.min(96, Math.max(24, Number(preferences.iconSize) || 48))
     readonly property var breadcrumbs: addressParts(browser.address)
     readonly property bool blockingDialogOpen: form.visible || connection.visible || archiveForm.visible || properties.visible
-        || removal.visible || forgetConnection.visible || extensions.visible
+        || removal.visible || forgetConnection.visible || extensions.visible || contextMenuConfig.visible
         || uploadPicker.visible || destinationPicker.visible || archivePassword.visible
+    readonly property var contextItems: [
+        {id: "open", label: "Open"},
+        {id: "open-with", label: "Open with…"},
+        {id: "terminal", label: "Open location in terminal"},
+        {id: "rename", label: "Rename…"},
+        {id: "copy", label: "Copy"},
+        {id: "cut", label: "Cut"},
+        {id: "paste", label: "Paste"},
+        {id: "mkdir", label: "New folder…"},
+        {id: "trash", label: "Move to Trash…"},
+        {id: "delete", label: "Delete permanently…"},
+        {id: "archive", label: "Archive"},
+        {id: "permissions", label: "Permissions…"},
+        {id: "properties", label: "Properties"}
+    ]
+    function contextVisible(id) {
+        return !(preferences.hiddenContextActions || []).includes(id)
+    }
     readonly property bool editing: addressField.activeFocus || searchField.activeFocus || blockingDialogOpen
     readonly property bool hasSelection: browser.selectionCount > 0
     property int hoveredRow: -1
@@ -233,7 +255,7 @@ ApplicationWindow {
             color: window.ink
         }
         background: Rectangle {
-            radius: 3
+            radius: 6
             color: tool.down || tool.checked ? window.selected
                 : tool.hovered || tool.visualFocus ? window.hover : "transparent"
         }
@@ -340,11 +362,10 @@ ApplicationWindow {
                                 required property int index
                                 required property string modelData
                                 readonly property bool current: index === browser.currentTab
-                                width: Math.max(120, Math.min(210, (tabStrip.width - 50) / browser.tabs.length - 1))
-                                height: 32
-                                y: 6
-                                topLeftRadius: 6
-                                topRightRadius: 6
+                                width: Math.max(120, Math.min(210, (tabStrip.width - 50) / browser.tabs.length - 4))
+                                height: 30
+                                y: 4
+                                radius: 6
                                 color: current ? window.chrome : tabHover.hovered ? Qt.alpha(window.ink, 0.06) : "transparent"
 
                                 HoverHandler { id: tabHover }
@@ -354,9 +375,14 @@ ApplicationWindow {
                                     anchors.rightMargin: 3
                                     spacing: 0
                                     Tool {
+                                        readonly property string tabIcon: browser.tabIcons[tab.index] || "folder"
                                         Layout.fillWidth: true
                                         text: tab.modelData
-                                        icon.name: "folder"
+                                        icon.name: tabIcon === "folder" ? "" : tabIcon
+                                        icon.source: tabIcon === "folder"
+                                            ? "qrc:/qt/qml/CortexIO/icons/folder-" + (window.dark ? "dark" : "light") + ".svg"
+                                            : ""
+                                        icon.color: "transparent"
                                         font.weight: tab.current ? Font.DemiBold : Font.Normal
                                         background: null
                                         onClicked: browser.action("switch-tab", String(tab.index))
@@ -402,17 +428,17 @@ ApplicationWindow {
             }
         }
 
-        // Navigation row
+        // Unified toolbar
         Rectangle {
             color: window.chrome
             Layout.fillWidth: true
-            Layout.preferredHeight: 44
+            Layout.preferredHeight: 48
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 8
-                spacing: 2
+                anchors.leftMargin: 8
+                anchors.rightMargin: 10
+                spacing: 3
                 Tool {
                     text: "Back (Alt+Left)"
                     icon.name: "go-previous"
@@ -440,22 +466,42 @@ ApplicationWindow {
                     display: AbstractButton.IconOnly
                     onClicked: browser.action("refresh", "")
                 }
+                Divider { Layout.preferredHeight: 20; Layout.leftMargin: 4; Layout.rightMargin: 4 }
+                MenuTool {
+                    text: "New"
+                    icon.name: "list-add"
+                    menu: newMenu
+                    enabled: !!(window.capabilities.mkdir || window.capabilities.local)
+                }
+                Tool {
+                    text: "Paste (Ctrl+V)"
+                    icon.name: "edit-paste"
+                    display: AbstractButton.IconOnly
+                    enabled: !!(window.capabilities.local || window.capabilities.remote)
+                    onClicked: browser.action("paste", "")
+                }
                 Rectangle {
                     id: addressBox
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 30
+                    Layout.preferredHeight: 32
                     Layout.leftMargin: 6
                     color: window.canvas
                     border.color: addressField.activeFocus ? window.accent : window.line
-                    radius: 3
+                    radius: 6
 
                     RowLayout {
                         anchors.fill: parent
                         anchors.margins: 1
                         spacing: 0
                         Tool {
+                            readonly property string currentIcon: browser.tabIcons[browser.currentTab]
+                                || (window.capabilities.local ? "folder" : "network-server")
                             text: "Edit location (Ctrl+L)"
-                            icon.name: window.capabilities.local ? "folder" : "folder-network"
+                            icon.name: currentIcon === "folder" ? "" : currentIcon
+                            icon.source: currentIcon === "folder"
+                                ? "qrc:/qt/qml/CortexIO/icons/folder-" + (window.dark ? "dark" : "light") + ".svg"
+                                : ""
+                            icon.color: "transparent"
                             display: AbstractButton.IconOnly
                             implicitHeight: 28
                             background: null
@@ -541,12 +587,12 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    Layout.preferredWidth: window.width < 850 ? 170 : 250
-                    Layout.preferredHeight: 30
+                    Layout.preferredWidth: window.width < 850 ? 150 : 210
+                    Layout.preferredHeight: 32
                     Layout.leftMargin: 6
                     color: window.canvas
                     border.color: searchField.activeFocus ? window.accent : window.line
-                    radius: 3
+                    radius: 8
 
                     RowLayout {
                         anchors.fill: parent
@@ -592,82 +638,7 @@ ApplicationWindow {
                         }
                     }
                 }
-            }
-        }
-
-        Divider { Layout.fillWidth: true }
-
-        // Command bar
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 42
-            color: window.chrome
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
-                spacing: 2
-                MenuTool {
-                    text: "New"
-                    icon.name: "list-add"
-                    menu: newMenu
-                    enabled: window.capabilities.mkdir || window.capabilities.local
-                }
-                Divider { Layout.preferredHeight: 22; Layout.leftMargin: 4; Layout.rightMargin: 4 }
-                // Selection actions appear with a selection, as in Dolphin; Paste stays.
-                Tool {
-                    text: "Cut (Ctrl+X)"
-                    icon.name: "edit-cut"
-                    display: AbstractButton.IconOnly
-                    visible: window.capabilities.local && window.hasSelection
-                    onClicked: browser.action("cut", "")
-                }
-                Tool {
-                    text: "Copy (Ctrl+C)"
-                    icon.name: "edit-copy"
-                    display: AbstractButton.IconOnly
-                    visible: window.hasSelection
-                    onClicked: browser.action("copy", "")
-                }
-                Tool {
-                    text: "Paste (Ctrl+V)"
-                    icon.name: "edit-paste"
-                    display: AbstractButton.IconOnly
-                    enabled: window.capabilities.local || window.capabilities.remote
-                    onClicked: browser.action("paste", "")
-                }
-                Tool {
-                    text: "Rename (F2)"
-                    icon.name: "edit-rename"
-                    display: AbstractButton.IconOnly
-                    visible: window.capabilities.rename && window.hasSelection
-                    enabled: browser.selectionCount === 1
-                    onClicked: window.ask("rename", "Rename", "New name", files.currentItemName())
-                }
-                Tool {
-                    text: window.capabilities.local ? "Move to Trash (Del)" : "Delete (Del)"
-                    icon.name: "user-trash"
-                    display: AbstractButton.IconOnly
-                    visible: window.capabilities.delete && window.hasSelection
-                    onClicked: window.confirmRemoval(window.capabilities.local ? "trash" : "delete")
-                }
-                Tool {
-                    text: "Upload"
-                    icon.name: "document-send"
-                    visible: window.capabilities.remote && window.capabilities.upload
-                    onClicked: uploadPicker.open()
-                }
-                Tool {
-                    text: "Download"
-                    icon.name: "document-save-as"
-                    visible: window.capabilities.remote && window.capabilities.download
-                    enabled: window.hasSelection
-                    onClicked: {
-                        destinationPicker.command = "download"
-                        destinationPicker.open()
-                    }
-                }
-                Item { Layout.fillWidth: true }
+                Divider { Layout.preferredHeight: 20; Layout.leftMargin: 4; Layout.rightMargin: 4 }
                 MenuTool {
                     text: "Sort"
                     icon.name: "view-sort"
@@ -678,7 +649,6 @@ ApplicationWindow {
                     icon.name: window.grid ? "view-list-icons" : "view-list-details"
                     menu: viewMenu
                 }
-                Divider { Layout.preferredHeight: 22; Layout.leftMargin: 4; Layout.rightMargin: 4 }
                 Tool {
                     id: moreButton
                     text: "More actions"
@@ -695,8 +665,6 @@ ApplicationWindow {
                 }
             }
         }
-
-        Divider { Layout.fillWidth: true }
     }
 
     RowLayout {
@@ -730,12 +698,14 @@ ApplicationWindow {
                             visible: entries.length > 0 || modelData === "Network"
 
                             LabelText {
-                                text: modelData
-                                color: window.muted
-                                x: 8
+                                text: modelData.toUpperCase()
+                                color: Qt.alpha(window.ink, 0.48)
+                                x: 10
                                 height: 24
                                 verticalAlignment: Text.AlignVCenter
-                                font.pointSize: Qt.application.font.pointSize > 1 ? Qt.application.font.pointSize - 1 : 8
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.8
+                                font.pointSize: Qt.application.font.pointSize > 2 ? Qt.application.font.pointSize - 2 : 7
                             }
                             Repeater {
                                 model: entries
@@ -744,14 +714,24 @@ ApplicationWindow {
                                     width: parent.width - 8
                                     text: modelData.label
                                     icon.name: modelData.icon
-                                    icon.width: 22
-                                    icon.height: 22
+                                    icon.width: 20
+                                    icon.height: 20
+                                    icon.color: "transparent"
                                     checked: modelData.address === browser.address
                                     readonly property bool metered: modelData.usage !== undefined
-                                    implicitHeight: metered ? 36 : 30
+                                    implicitHeight: metered ? 38 : 32
                                     bottomPadding: metered ? 10 : topPadding
-                                    leftPadding: 8
-                                    spacing: 8
+                                    leftPadding: 12
+                                    spacing: 10
+                                    Rectangle {
+                                        visible: parent.checked
+                                        x: 3
+                                        width: 3
+                                        height: 16
+                                        radius: 1.5
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: window.accent
+                                    }
                                     ToolTip.visible: hovered && !!modelData.detail
                                     ToolTip.text: modelData.detail || ""
                                     ToolTip.delay: 750
@@ -814,12 +794,88 @@ ApplicationWindow {
             }
         }
 
-        Divider { Layout.fillHeight: true }
-
-        ColumnLayout {
+        Rectangle {
             Layout.fillHeight: true
             Layout.fillWidth: true
-            spacing: 0
+            Layout.rightMargin: 10
+            Layout.bottomMargin: 4
+            Layout.topMargin: 2
+            radius: 10
+            color: window.canvas
+            border.color: window.line
+            border.width: 1
+            clip: true
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 1
+                spacing: 0
+
+                // Contextual action bar shown when items are selected or on remote shares.
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    visible: window.hasSelection || (!!window.capabilities.remote && (!!window.capabilities.upload || !!window.capabilities.download))
+                    color: Qt.alpha(window.accent, window.dark ? 0.08 : 0.06)
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 4
+
+                        LabelText {
+                            visible: window.hasSelection
+                            text: browser.selectionCount + " selected"
+                            color: window.accent
+                            font.weight: Font.DemiBold
+                            Layout.rightMargin: 6
+                        }
+                        Tool {
+                            text: "Cut"
+                            icon.name: "edit-cut"
+                            visible: !!window.capabilities.local && window.hasSelection
+                            onClicked: browser.action("cut", "")
+                        }
+                        Tool {
+                            text: "Copy"
+                            icon.name: "edit-copy"
+                            visible: window.hasSelection
+                            onClicked: browser.action("copy", "")
+                        }
+                        Tool {
+                            text: "Rename"
+                            icon.name: "edit-rename"
+                            visible: !!window.capabilities.rename && window.hasSelection
+                            enabled: browser.selectionCount === 1
+                            onClicked: window.ask("rename", "Rename", "New name", files.currentItemName())
+                        }
+                        Tool {
+                            text: window.capabilities.local ? "Trash" : "Delete"
+                            icon.name: "user-trash"
+                            visible: !!window.capabilities.delete && window.hasSelection
+                            onClicked: window.confirmRemoval(window.capabilities.local ? "trash" : "delete")
+                        }
+                        Tool {
+                            text: "Upload"
+                            icon.name: "document-send"
+                            visible: !!window.capabilities.remote && !!window.capabilities.upload
+                            onClicked: uploadPicker.open()
+                        }
+                        Tool {
+                            text: "Download"
+                            icon.name: "document-save-as"
+                            visible: !!window.capabilities.remote && !!window.capabilities.download
+                            enabled: window.hasSelection
+                            onClicked: {
+                                destinationPicker.command = "download"
+                                destinationPicker.open()
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Divider { anchors.bottom: parent.bottom; width: parent.width }
+                }
 
             Rectangle {
                 id: tableHeader
@@ -1082,6 +1138,7 @@ ApplicationWindow {
                 }
             }
         }
+        }
     }
 
     component FileIcon: IconImage {
@@ -1275,7 +1332,6 @@ ApplicationWindow {
                 }
             }
         }
-        Divider { Layout.fillWidth: true }
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 28
@@ -1389,66 +1445,100 @@ ApplicationWindow {
         id: actionsMenu
         MenuItem {
             text: "Open"
+            icon.name: "document-open"
+            visible: window.contextVisible("open")
+            height: visible ? implicitHeight : 0
             enabled: views.item?.currentIndex >= 0 && window.hasSelection
             onTriggered: browser.activate(views.item.currentIndex)
         }
         MenuItem {
             text: "Open with…"
+            icon.name: "system-run"
+            visible: window.contextVisible("open-with")
+            height: visible ? implicitHeight : 0
             enabled: window.capabilities.local && browser.selectionCount === 1
             onTriggered: window.ask("open-with", "Open with", "Application executable", "")
         }
         MenuItem {
             text: "Open location in terminal"
+            icon.name: window.capabilities.terminalIcon || "utilities-terminal"
+            icon.color: "transparent"
+            visible: window.contextVisible("terminal")
+            height: visible ? implicitHeight : 0
             enabled: window.capabilities.local
             onTriggered: browser.action("terminal", "")
         }
         MenuSeparator {}
         MenuItem {
             text: "Rename…"
+            icon.name: "edit-rename"
+            visible: window.contextVisible("rename")
+            height: visible ? implicitHeight : 0
             enabled: window.capabilities.rename && browser.selectionCount === 1
             onTriggered: window.ask("rename", "Rename", "New name", files.currentItemName())
         }
         MenuItem {
             text: "Copy"
+            icon.name: "edit-copy"
+            visible: window.contextVisible("copy")
+            height: visible ? implicitHeight : 0
             enabled: window.hasSelection
             onTriggered: browser.action("copy", "")
         }
         MenuItem {
             text: "Cut"
+            icon.name: "edit-cut"
+            visible: window.contextVisible("cut")
+            height: visible ? implicitHeight : 0
             enabled: window.capabilities.local && window.hasSelection
             onTriggered: browser.action("cut", "")
         }
         MenuItem {
             text: "Paste"
+            icon.name: "edit-paste"
+            visible: window.contextVisible("paste")
+            height: visible ? implicitHeight : 0
             enabled: window.capabilities.local || window.capabilities.remote
             onTriggered: browser.action("paste", "")
         }
         MenuItem {
             text: "New folder…"
+            icon.name: "folder-new"
+            visible: window.contextVisible("mkdir")
+            height: visible ? implicitHeight : 0
             enabled: window.capabilities.mkdir || window.capabilities.local
             onTriggered: window.ask("mkdir", "New folder", "Folder name", "")
         }
         MenuItem {
             text: "Move to Trash…"
-            visible: window.capabilities.local
+            icon.name: "user-trash"
+            visible: window.capabilities.local && window.contextVisible("trash")
+            height: visible ? implicitHeight : 0
             enabled: window.hasSelection
             onTriggered: window.confirmRemoval("trash")
         }
         MenuItem {
             text: "Restore"
+            icon.name: "edit-undo"
             visible: browser.address.startsWith("trash:")
+            height: visible ? implicitHeight : 0
             enabled: window.hasSelection
             onTriggered: browser.action("restore", "")
         }
         MenuItem {
             text: "Delete permanently…"
+            icon.name: "edit-delete"
+            visible: window.contextVisible("delete")
+            height: visible ? implicitHeight : 0
             enabled: window.capabilities.delete && window.hasSelection
             onTriggered: window.confirmRemoval("delete")
         }
         MenuSeparator {}
         Menu {
             title: "Archive"
-            enabled: window.capabilities.local || window.capabilities.archive
+            icon.name: "package-x-generic"
+            icon.color: "transparent"
+            enabled: (window.capabilities.local || window.capabilities.archive) && window.contextVisible("archive")
             MenuItem {
                 text: "Compress…"
                 visible: window.capabilities.local
@@ -1493,7 +1583,9 @@ ApplicationWindow {
         }
         MenuItem {
             text: "Permissions…"
-            visible: window.capabilities.local
+            icon.name: "lock"
+            visible: window.capabilities.local && window.contextVisible("permissions")
+            height: visible ? implicitHeight : 0
             enabled: browser.selectionCount === 1
             onTriggered: window.ask("chmod", "Change permissions", "Octal permissions, e.g. 0755", "")
         }
@@ -1507,6 +1599,7 @@ ApplicationWindow {
         }
         MenuItem {
             text: "Make available offline"
+            icon.name: "folder-download"
             visible: window.capabilities.remote === true
             height: visible ? implicitHeight : 0
             enabled: window.hasSelection
@@ -1514,6 +1607,7 @@ ApplicationWindow {
         }
         MenuItem {
             text: "Remove offline copy"
+            icon.name: "edit-delete"
             visible: window.capabilities.remote === true
             height: visible ? implicitHeight : 0
             enabled: window.hasSelection
@@ -1521,6 +1615,9 @@ ApplicationWindow {
         }
         MenuItem {
             text: "Properties"
+            icon.name: "document-properties"
+            visible: window.contextVisible("properties")
+            height: visible ? implicitHeight : 0
             enabled: window.hasSelection
             onTriggered: window.showProperties()
         }
@@ -1629,7 +1726,10 @@ ApplicationWindow {
                 }
             }
         }
+        MenuItem { text: "Context menu…"; onTriggered: contextMenuConfig.open() }
         MenuItem { text: "Extensions…"; onTriggered: extensions.open() }
+        MenuSeparator {}
+        MenuItem { text: "Edit settings file…"; onTriggered: browser.action("edit-settings", "") }
     }
 
     component CenterDialog: Dialog {
@@ -1959,6 +2059,38 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                 Accessible.name: "Password"
+            }
+        }
+    }
+
+    CenterDialog {
+        id: contextMenuConfig
+        title: "Context menu"
+        standardButtons: Dialog.Close
+        contentItem: ColumnLayout {
+            spacing: 8
+            ScrollView {
+                Layout.fillWidth: true
+                implicitHeight: Math.min(320, contextList.implicitHeight)
+                contentWidth: availableWidth
+                Column {
+                    id: contextList
+                    width: parent.width
+                    Repeater {
+                        model: window.contextItems
+                        delegate: CheckBox {
+                            required property var modelData
+                            width: parent.width
+                            text: modelData.label
+                            checked: window.contextVisible(modelData.id)
+                            onToggled: browser.action("toggle-context-item", modelData.id)
+                        }
+                    }
+                }
+            }
+            Button {
+                text: "Edit settings.json…"
+                onClicked: browser.action("edit-settings", "")
             }
         }
     }

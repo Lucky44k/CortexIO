@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           cortexio
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Linux-native file manager for local folders, archives and network shares
 License:        GPL-3.0-only

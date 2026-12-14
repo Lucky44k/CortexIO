@@ -1,4 +1,7 @@
-use crate::{remote::Connection, vfs::invalid};
+use crate::{
+    remote::Connection,
+    vfs::{Location, invalid},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,6 +28,8 @@ pub struct Settings {
     pub favorites: Vec<String>,
     pub connections: Vec<Connection>,
     pub approved: BTreeMap<String, String>,
+    #[serde(rename = "hiddenContextActions")]
+    pub hidden_context_actions: Vec<String>,
 }
 
 impl Default for Settings {
@@ -39,11 +44,12 @@ impl Default for Settings {
             favorites: vec![],
             connections: vec![],
             approved: BTreeMap::new(),
+            hidden_context_actions: vec![],
         }
     }
 }
 
-fn settings_path() -> io::Result<PathBuf> {
+pub fn settings_path() -> io::Result<PathBuf> {
     Ok(dirs::config_dir()
         .ok_or_else(|| io::Error::other("XDG configuration directory is unavailable"))?
         .join("cortexio/settings.json"))
@@ -97,8 +103,8 @@ fn place(label: &str, path: &Path, icon: &str, group: &str) -> Value {
     json!({ "label": label, "address": display_path(path), "icon": icon, "group": group })
 }
 
-pub fn places(settings: &Settings, devices: &[Value]) -> Vec<Value> {
-    let mut places = vec![place("Home", &home(), "user-home", "Places")];
+fn special_folders() -> Vec<(&'static str, PathBuf, &'static str)> {
+    let mut folders = vec![("Home", home(), "user-home")];
     for (name, path, icon) in [
         ("Desktop", dirs::desktop_dir(), "user-desktop"),
         ("Documents", dirs::document_dir(), "folder-documents"),
@@ -108,9 +114,30 @@ pub fn places(settings: &Settings, devices: &[Value]) -> Vec<Value> {
         ("Videos", dirs::video_dir(), "folder-videos"),
     ] {
         if let Some(path) = path {
-            places.push(place(name, &path, icon, "Places"));
+            folders.push((name, path, icon));
         }
     }
+    folders
+}
+
+pub fn location_icon(location: &Location) -> &'static str {
+    match location {
+        Location::Local(path) => special_folders()
+            .into_iter()
+            .find(|(_, folder, _)| folder == path)
+            .map_or("folder", |(_, _, icon)| icon),
+        Location::Archive { .. } => "package-x-generic",
+        Location::Remote { .. } => "network-server",
+        Location::Trash => "user-trash",
+        Location::Network => "network-workgroup",
+    }
+}
+
+pub fn places(settings: &Settings, devices: &[Value]) -> Vec<Value> {
+    let mut places = special_folders()
+        .into_iter()
+        .map(|(name, path, icon)| place(name, &path, icon, "Places"))
+        .collect::<Vec<_>>();
     for url in &settings.favorites {
         if let Ok(path) = local_path(url) {
             let title = path
@@ -218,6 +245,25 @@ pub fn command(command: &mut Command) -> io::Result<()> {
     } else {
         Err(io::Error::other(summary))
     }
+}
+
+pub fn terminal_icon() -> &'static str {
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::env::split_paths(&path_var).collect::<Vec<_>>();
+    for (bin, icon) in [
+        ("konsole", "konsole"),
+        ("alacritty", "Alacritty"),
+        ("kitty", "kitty"),
+        ("foot", "foot"),
+        ("gnome-terminal", "org.gnome.Terminal"),
+        ("xfce4-terminal", "org.xfce.terminal"),
+        ("kgx", "org.gnome.Console"),
+    ] {
+        if dirs.iter().any(|dir| dir.join(bin).is_file()) {
+            return icon;
+        }
+    }
+    "utilities-terminal"
 }
 
 pub fn terminal(path: &Path) -> io::Result<()> {
@@ -382,7 +428,7 @@ use crate::{
     cache::Cache,
     local,
     remote::Remote,
-    vfs::{Backend, Entry, Location, Progress},
+    vfs::{Backend, Entry, Progress},
 };
 use std::{
     cmp::Ordering,

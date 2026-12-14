@@ -22,9 +22,9 @@ Download the package for your system from the [latest release](https://github.co
 
 | System | Package | Install |
 |---|---|---|
-| Arch Linux, CachyOS, Manjaro | `cortexio-0.1.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U cortexio-0.1.0-1-x86_64.pkg.tar.zst` |
-| Fedora 43, 44, 45 | `cortexio-0.1.0-1.fcXX.x86_64.rpm` (XX = your Fedora version) | `sudo dnf install ./cortexio-0.1.0-1.fcXX.x86_64.rpm` |
-| Other distributions | `cortexio-0.1.0-x86_64-linux.tar.gz` | extract, then `./install.sh` (current user only) |
+| Arch Linux, CachyOS, Manjaro | `cortexio-0.1.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U cortexio-0.1.1-1-x86_64.pkg.tar.zst` |
+| Fedora | `cortexio-0.1.1-1.fc43.x86_64.rpm` | `sudo dnf install ./cortexio-0.1.1-1.fc43.x86_64.rpm` |
+| Other distributions | `cortexio-0.1.1-x86_64-linux.tar.gz` | extract, then `./install.sh` (current user only) |
 
 The archive is built on Arch Linux and needs a similarly current system: glibc 2.39, OpenSSL 4, Qt 6 (base, declarative, svg, wayland), libssh2, smbclient, xz, zlib and zstd. `./install.sh --uninstall` removes it again. After installing, CortexIO can be chosen as file manager and archive manager in your desktop's default applications.
 
