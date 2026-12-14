@@ -484,6 +484,13 @@ ApplicationWindow {
                     enabled: !!(window.capabilities.local || window.capabilities.remote)
                     onClicked: browser.action("paste", "")
                 }
+                Tool {
+                    text: "Empty Trash"
+                    icon.name: "trash-empty"
+                    visible: !!window.capabilities.trash
+                    enabled: (views.item?.count ?? 0) > 0
+                    onClicked: window.confirmRemoval("empty-trash")
+                }
                 Rectangle {
                     id: addressBox
                     Layout.fillWidth: true
@@ -1691,6 +1698,13 @@ ApplicationWindow {
             onTriggered: browser.action("new-tab", placeMenu.place.address)
         }
         MenuItem {
+            text: "Empty Trash…"
+            icon.name: "trash-empty"
+            visible: placeMenu.place.address === "trash:/"
+            height: visible ? implicitHeight : 0
+            onTriggered: window.confirmRemoval("empty-trash")
+        }
+        MenuItem {
             text: "Mount"
             visible: (placeMenu.place.address || "").startsWith("mount:")
             onTriggered: browser.action("mount", placeMenu.place.device || placeMenu.place.address)
@@ -1894,13 +1908,17 @@ ApplicationWindow {
     CenterDialog {
         id: removal
         property string command
-        title: command === "trash" ? "Move to Trash?" : "Delete permanently?"
+        title: command === "trash" ? "Move to Trash?"
+            : command === "empty-trash" ? "Empty Trash?"
+            : "Delete permanently?"
         standardButtons: Dialog.Yes | Dialog.Cancel
         onAccepted: browser.action(command, "")
         onOpened: standardButton(Dialog.Cancel)?.forceActiveFocus()
         contentItem: Label {
             text: removal.command === "trash"
                 ? "Move " + browser.selectionCount + " selected item(s) to Trash?"
+                : removal.command === "empty-trash"
+                ? "Permanently delete all items in Trash? This cannot be undone."
                 : "Permanently delete " + browser.selectionCount + " selected item(s)? This cannot be undone."
             color: window.ink
             wrapMode: Text.WordWrap

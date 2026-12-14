@@ -1562,6 +1562,19 @@ impl ffi::Browser {
                     self.as_mut().publish_preferences(true);
                 }
             }
+            "empty-trash" => {
+                self.run(
+                    "Emptying Trash",
+                    Box::new(move |progress| {
+                        progress(0, None)?;
+                        let items = trash::os_limited::list().map_err(io::Error::other)?;
+                        if !items.is_empty() {
+                            trash::os_limited::purge_all(items).map_err(io::Error::other)?;
+                        }
+                        Ok(JobResult::changed())
+                    }),
+                )?;
+            }
             "toggle-bookmark" => {
                 let url = desktop::file_url(&self.local_snapshot()?.path);
                 let mut state = self.as_mut().rust_mut();
