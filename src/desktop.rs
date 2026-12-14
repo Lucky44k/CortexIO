@@ -30,6 +30,8 @@ pub struct Settings {
     pub approved: BTreeMap<String, String>,
     #[serde(rename = "hiddenContextActions")]
     pub hidden_context_actions: Vec<String>,
+    pub extensions: bool,
+    pub animations: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +47,8 @@ impl Default for Settings {
             connections: vec![],
             approved: BTreeMap::new(),
             hidden_context_actions: vec![],
+            extensions: true,
+            animations: true,
         }
     }
 }

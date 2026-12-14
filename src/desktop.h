@@ -37,6 +37,11 @@ inline void writeClipboard(const QStringList &urls, bool move)
     QGuiApplication::clipboard()->setMimeData(mime);
 }
 
+inline void writeClipboardText(const QString &text)
+{
+    QGuiApplication::clipboard()->setText(text);
+}
+
 inline QStringList readClipboard()
 {
     const auto *mime = QGuiApplication::clipboard()->mimeData();

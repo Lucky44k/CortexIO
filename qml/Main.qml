@@ -45,17 +45,20 @@ ApplicationWindow {
     readonly property color hover: Qt.alpha(accent, dark ? 0.16 : 0.11)
     readonly property color danger: dark ? "#ff8a80" : "#c0392b"
     readonly property bool grid: preferences.grid === true
+    readonly property bool showExtensions: preferences.extensions !== false
+    readonly property bool animations: preferences.animations !== false
     readonly property int iconSize: Math.min(96, Math.max(24, Number(preferences.iconSize) || 48))
     readonly property var breadcrumbs: addressParts(browser.address)
     readonly property bool blockingDialogOpen: form.visible || connection.visible || archiveForm.visible || properties.visible
         || removal.visible || forgetConnection.visible || extensions.visible || contextMenuConfig.visible
-        || uploadPicker.visible || destinationPicker.visible || archivePassword.visible
+        || permissionsDialog.visible || uploadPicker.visible || destinationPicker.visible || archivePassword.visible
     readonly property var contextItems: [
         {id: "open", label: "Open"},
         {id: "open-with", label: "Open with…"},
         {id: "terminal", label: "Open location in terminal"},
         {id: "rename", label: "Rename…"},
         {id: "copy", label: "Copy"},
+        {id: "copy-path", label: "Copy path"},
         {id: "cut", label: "Cut"},
         {id: "paste", label: "Paste"},
         {id: "mkdir", label: "New folder…"},
@@ -258,6 +261,7 @@ ApplicationWindow {
             radius: 6
             color: tool.down || tool.checked ? window.selected
                 : tool.hovered || tool.visualFocus ? window.hover : "transparent"
+            Behavior on color { enabled: window.animations; ColorAnimation { duration: 110 } }
         }
         ToolTip.visible: hovered && display === AbstractButton.IconOnly
         ToolTip.text: text
@@ -689,13 +693,37 @@ ApplicationWindow {
 
                     Repeater {
                         model: ["Places", "Favorites", "Devices", "Network"]
-                        delegate: Column {
+                        delegate: Item {
                             required property string modelData
                             property var entries: window.placesIn(modelData)
+                            readonly property bool pinTarget: modelData === "Places" || modelData === "Favorites"
                             width: parent.width
-                            leftPadding: 4
-                            rightPadding: 4
+                            height: sectionCol.implicitHeight
                             visible: entries.length > 0 || modelData === "Network"
+
+                            DropArea {
+                                id: placeDrop
+                                anchors.fill: parent
+                                enabled: parent.pinTarget
+                                onDropped: drop => {
+                                    if (drop.hasUrls) {
+                                        browser.action("add-favorite", JSON.stringify(drop.urls.map(String)))
+                                        drop.acceptProposedAction()
+                                    }
+                                }
+                            }
+                            Column {
+                                id: sectionCol
+                                width: parent.width
+                                leftPadding: 4
+                                rightPadding: 4
+                                Rectangle {
+                                    visible: placeDrop.containsDrag
+                                    width: parent.width - 8
+                                    height: 2
+                                    radius: 1
+                                    color: window.accent
+                                }
 
                             LabelText {
                                 text: modelData.toUpperCase()
@@ -788,6 +816,7 @@ ApplicationWindow {
                                 }
                                 onClicked: connection.open()
                             }
+                            }
                         }
                     }
                 }
@@ -810,72 +839,6 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.margins: 1
                 spacing: 0
-
-                // Contextual action bar shown when items are selected or on remote shares.
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 38
-                    visible: window.hasSelection || (!!window.capabilities.remote && (!!window.capabilities.upload || !!window.capabilities.download))
-                    color: Qt.alpha(window.accent, window.dark ? 0.08 : 0.06)
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 4
-
-                        LabelText {
-                            visible: window.hasSelection
-                            text: browser.selectionCount + " selected"
-                            color: window.accent
-                            font.weight: Font.DemiBold
-                            Layout.rightMargin: 6
-                        }
-                        Tool {
-                            text: "Cut"
-                            icon.name: "edit-cut"
-                            visible: !!window.capabilities.local && window.hasSelection
-                            onClicked: browser.action("cut", "")
-                        }
-                        Tool {
-                            text: "Copy"
-                            icon.name: "edit-copy"
-                            visible: window.hasSelection
-                            onClicked: browser.action("copy", "")
-                        }
-                        Tool {
-                            text: "Rename"
-                            icon.name: "edit-rename"
-                            visible: !!window.capabilities.rename && window.hasSelection
-                            enabled: browser.selectionCount === 1
-                            onClicked: window.ask("rename", "Rename", "New name", files.currentItemName())
-                        }
-                        Tool {
-                            text: window.capabilities.local ? "Trash" : "Delete"
-                            icon.name: "user-trash"
-                            visible: !!window.capabilities.delete && window.hasSelection
-                            onClicked: window.confirmRemoval(window.capabilities.local ? "trash" : "delete")
-                        }
-                        Tool {
-                            text: "Upload"
-                            icon.name: "document-send"
-                            visible: !!window.capabilities.remote && !!window.capabilities.upload
-                            onClicked: uploadPicker.open()
-                        }
-                        Tool {
-                            text: "Download"
-                            icon.name: "document-save-as"
-                            visible: !!window.capabilities.remote && !!window.capabilities.download
-                            enabled: window.hasSelection
-                            onClicked: {
-                                destinationPicker.command = "download"
-                                destinationPicker.open()
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-                    Divider { anchors.bottom: parent.bottom; width: parent.width }
-                }
 
             Rectangle {
                 id: tableHeader
@@ -1137,6 +1100,82 @@ ApplicationWindow {
                     }
                 }
             }
+
+            // Floating contextual action pill so selection never shifts the file view.
+            Rectangle {
+                id: selectionBar
+                readonly property bool shown: window.hasSelection
+                    || (!!window.capabilities.remote && (!!window.capabilities.upload || !!window.capabilities.download))
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: shown ? 12 : 4
+                width: Math.min(parent.width - 24, selectionRow.implicitWidth + 20)
+                height: 38
+                radius: 10
+                z: 10
+                color: window.chrome
+                border.color: window.line
+                border.width: 1
+                opacity: shown ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { enabled: window.animations; NumberAnimation { duration: 130 } }
+                Behavior on anchors.bottomMargin { enabled: window.animations; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+
+                RowLayout {
+                    id: selectionRow
+                    anchors.centerIn: parent
+                    spacing: 4
+
+                    LabelText {
+                        visible: window.hasSelection
+                        text: browser.selectionCount + " selected"
+                        color: window.accent
+                        font.weight: Font.DemiBold
+                        Layout.rightMargin: 6
+                    }
+                    Tool {
+                        text: "Cut"
+                        icon.name: "edit-cut"
+                        visible: !!window.capabilities.local && window.hasSelection
+                        onClicked: browser.action("cut", "")
+                    }
+                    Tool {
+                        text: "Copy"
+                        icon.name: "edit-copy"
+                        visible: window.hasSelection
+                        onClicked: browser.action("copy", "")
+                    }
+                    Tool {
+                        text: "Rename"
+                        icon.name: "edit-rename"
+                        visible: !!window.capabilities.rename && window.hasSelection
+                        enabled: browser.selectionCount === 1
+                        onClicked: window.ask("rename", "Rename", "New name", files.currentItemName())
+                    }
+                    Tool {
+                        text: window.capabilities.local ? "Trash" : "Delete"
+                        icon.name: "user-trash"
+                        visible: !!window.capabilities.delete && window.hasSelection
+                        onClicked: window.confirmRemoval(window.capabilities.local ? "trash" : "delete")
+                    }
+                    Tool {
+                        text: "Upload"
+                        icon.name: "document-send"
+                        visible: !!window.capabilities.remote && !!window.capabilities.upload
+                        onClicked: uploadPicker.open()
+                    }
+                    Tool {
+                        text: "Download"
+                        icon.name: "document-save-as"
+                        visible: !!window.capabilities.remote && !!window.capabilities.download
+                        enabled: window.hasSelection
+                        onClicked: {
+                            destinationPicker.command = "download"
+                            destinationPicker.open()
+                        }
+                    }
+                }
+            }
         }
         }
     }
@@ -1179,10 +1218,18 @@ ApplicationWindow {
             onTriggered: browser.requestMetadata(entry.entryId)
         }
 
+        readonly property string displayName: {
+            if (window.showExtensions || entry.entryDirectory)
+                return entry.entryName
+            const dot = entry.entryName.lastIndexOf(".")
+            return dot > 0 ? entry.entryName.slice(0, dot) : entry.entryName
+        }
+
         width: window.grid ? files.cellWidth - 4 : ListView.view?.width ?? 0
         height: window.grid ? files.cellHeight - 4 : files.rowHeight
-        radius: window.grid ? 3 : 0
+        radius: window.grid ? 6 : 4
         color: entrySelected ? window.selected : (window.hoveredRow === entryId ? window.hover : "transparent")
+        Behavior on color { enabled: window.animations; ColorAnimation { duration: 110 } }
         border.color: views.item?.currentIndex === entryId && files.activeFocus ? window.accent : "transparent"
         Accessible.role: Accessible.ListItem
         Accessible.name: entryName
@@ -1215,8 +1262,8 @@ ApplicationWindow {
                         }
                         LabelText {
                             Layout.fillWidth: true
-                            text: entry.entryName
-                                                    }
+                            text: entry.displayName
+                        }
                     }
                 }
                 LabelText { text: entry.entryModified; color: window.muted; Layout.preferredWidth: files.dateWidth; leftPadding: 8 }
@@ -1270,7 +1317,7 @@ ApplicationWindow {
                 }
                 LabelText {
                     // A zero-width space lets long names wrap before the extension.
-                    text: entry.entryName.replace(/\.(?=[^.]+$)/, "\u200b.")
+                    text: entry.displayName.replace(/\.(?=[^.]+$)/, "\u200b.")
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                     maximumLineCount: 2
@@ -1486,6 +1533,14 @@ ApplicationWindow {
             onTriggered: browser.action("copy", "")
         }
         MenuItem {
+            text: "Copy path"
+            icon.name: "edit-copy-path"
+            visible: window.contextVisible("copy-path")
+            height: visible ? implicitHeight : 0
+            enabled: window.hasSelection || window.capabilities.local
+            onTriggered: browser.action("copy-path", "")
+        }
+        MenuItem {
             text: "Cut"
             icon.name: "edit-cut"
             visible: window.contextVisible("cut")
@@ -1587,7 +1642,10 @@ ApplicationWindow {
             visible: window.capabilities.local && window.contextVisible("permissions")
             height: visible ? implicitHeight : 0
             enabled: browser.selectionCount === 1
-            onTriggered: window.ask("chmod", "Change permissions", "Octal permissions, e.g. 0755", "")
+            onTriggered: {
+                browser.action("properties", "")
+                permissionsDialog.open()
+            }
         }
         Repeater {
             model: window.plugins.filter(plugin => plugin.enabled && plugin.available)
@@ -1709,6 +1767,12 @@ ApplicationWindow {
             checked: window.preferences.hidden === true
             onTriggered: browser.action("hidden", "")
         }
+        MenuItem {
+            text: "Show file extensions"
+            checkable: true
+            checked: window.showExtensions
+            onTriggered: browser.action("toggle-extensions", "")
+        }
     }
 
     Menu {
@@ -1725,6 +1789,12 @@ ApplicationWindow {
                     onTriggered: browser.action("theme", modelData.toLowerCase())
                 }
             }
+        }
+        MenuItem {
+            text: "Animations"
+            checkable: true
+            checked: window.animations
+            onTriggered: browser.action("toggle-animations", "")
         }
         MenuItem { text: "Context menu…"; onTriggered: contextMenuConfig.open() }
         MenuItem { text: "Extensions…"; onTriggered: extensions.open() }
@@ -1856,17 +1926,185 @@ ApplicationWindow {
     CenterDialog {
         id: properties
         title: "Properties"
+        width: Math.min(500, window.width - 30)
         standardButtons: Dialog.Close
+        readonly property var info: browser.details.startsWith("{") ? window.parse(browser.details, null) : null
         contentItem: ScrollView {
-            implicitHeight: Math.min(300, details.implicitHeight)
+            implicitHeight: Math.min(400, propCol.implicitHeight + 12)
             contentWidth: availableWidth
-            TextArea {
-                id: details
-                text: browser.details
-                readOnly: true
-                selectByMouse: true
-                wrapMode: Text.Wrap
-                background: null
+            ColumnLayout {
+                id: propCol
+                width: parent.width
+                spacing: 10
+
+                // Structured Dolphin-style view for single local items
+                ColumnLayout {
+                    visible: !!properties.info && properties.info.single === true
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    RowLayout {
+                        spacing: 12
+                        FileIcon {
+                            themeName: views.item?.currentItem?.themeName || "text-x-generic"
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 40
+                        }
+                        ColumnLayout {
+                            spacing: 2
+                            Layout.fillWidth: true
+                            LabelText {
+                                text: properties.info?.name || ""
+                                font.weight: Font.DemiBold
+                                font.pointSize: Qt.application.font.pointSize + 2
+                                Layout.fillWidth: true
+                            }
+                            LabelText {
+                                text: properties.info?.kind || ""
+                                color: window.muted
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+
+                    Divider { Layout.fillWidth: true }
+
+                    GridLayout {
+                        columns: 2
+                        columnSpacing: 14
+                        rowSpacing: 6
+                        Layout.fillWidth: true
+
+                        LabelText { text: "Location:"; color: window.muted }
+                        LabelText { text: properties.info?.location || ""; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+
+                        LabelText { text: "Size:"; color: window.muted }
+                        LabelText {
+                            text: properties.info
+                                ? (properties.info.size + " (" + properties.info.bytes + " B)"
+                                   + (properties.info.items !== null && properties.info.items !== undefined ? " · " + properties.info.items + " items" : ""))
+                                : ""
+                            Layout.fillWidth: true
+                        }
+
+                        LabelText { text: "Modified:"; color: window.muted; visible: !!(properties.info?.modified) }
+                        LabelText { text: properties.info?.modified || ""; visible: !!(properties.info?.modified); Layout.fillWidth: true }
+
+                        LabelText { text: "Accessed:"; color: window.muted; visible: !!(properties.info?.accessed) }
+                        LabelText { text: properties.info?.accessed || ""; visible: !!(properties.info?.accessed); Layout.fillWidth: true }
+
+                        LabelText { text: "Created:"; color: window.muted; visible: !!(properties.info?.created) }
+                        LabelText { text: properties.info?.created || ""; visible: !!(properties.info?.created); Layout.fillWidth: true }
+
+                        LabelText { text: "Owner:"; color: window.muted }
+                        LabelText { text: properties.info?.owner || ""; Layout.fillWidth: true }
+
+                        LabelText { text: "Permissions:"; color: window.muted }
+                        LabelText { text: properties.info?.permissions || ""; Layout.fillWidth: true }
+
+                        LabelText { text: "Link target:"; color: window.muted; visible: !!(properties.info?.target) }
+                        LabelText { text: properties.info?.target || ""; visible: !!(properties.info?.target); Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                    }
+
+                    RowLayout {
+                        spacing: 8
+                        Layout.topMargin: 4
+                        Button {
+                            text: "Permissions…"
+                            visible: !!window.capabilities.local
+                            onClicked: {
+                                properties.close()
+                                permissionsDialog.open()
+                            }
+                        }
+                        Button {
+                            text: "Copy path"
+                            onClicked: browser.action("copy-path", "")
+                        }
+                    }
+                }
+
+                // Fallback plain text view for multi-selection, remote, or loading state
+                TextArea {
+                    id: details
+                    visible: !properties.info || properties.info.single !== true
+                    Layout.fillWidth: true
+                    text: browser.details
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: Text.Wrap
+                    background: null
+                }
+            }
+        }
+    }
+
+    CenterDialog {
+        id: permissionsDialog
+        title: "Permissions"
+        property int modeValue: 0
+        readonly property string octalString: "0" + modeValue.toString(8).padStart(3, "0")
+        function loadFromDetails() {
+            const info = browser.details.startsWith("{") ? window.parse(browser.details, null) : null
+            if (info && info.mode !== undefined)
+                modeValue = Number(info.mode) & 0o777
+        }
+        onOpened: loadFromDetails()
+        Connections {
+            target: browser
+            function onDetailsChanged() {
+                if (permissionsDialog.visible)
+                    permissionsDialog.loadFromDetails()
+            }
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: browser.action("chmod", octalString)
+        contentItem: ColumnLayout {
+            spacing: 10
+            LabelText {
+                text: files.currentItemName()
+                font.weight: Font.DemiBold
+                Layout.fillWidth: true
+            }
+            GridLayout {
+                columns: 4
+                columnSpacing: 12
+                rowSpacing: 6
+                LabelText { text: "" }
+                LabelText { text: "Read"; color: window.muted }
+                LabelText { text: "Write"; color: window.muted }
+                LabelText { text: "Execute"; color: window.muted }
+
+                Repeater {
+                    model: [
+                        {label: "Owner", shift: 6},
+                        {label: "Group", shift: 3},
+                        {label: "Others", shift: 0}
+                    ]
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.columnSpan: 4
+                        Layout.fillWidth: true
+                        spacing: 12
+                        LabelText { text: modelData.label; Layout.preferredWidth: 64 }
+                        CheckBox {
+                            checked: ((permissionsDialog.modeValue >> modelData.shift) & 4) !== 0
+                            onToggled: permissionsDialog.modeValue ^= (4 << modelData.shift)
+                        }
+                        CheckBox {
+                            checked: ((permissionsDialog.modeValue >> modelData.shift) & 2) !== 0
+                            onToggled: permissionsDialog.modeValue ^= (2 << modelData.shift)
+                        }
+                        CheckBox {
+                            checked: ((permissionsDialog.modeValue >> modelData.shift) & 1) !== 0
+                            onToggled: permissionsDialog.modeValue ^= (1 << modelData.shift)
+                        }
+                    }
+                }
+            }
+            LabelText {
+                text: "Octal: " + permissionsDialog.octalString
+                color: window.muted
             }
         }
     }

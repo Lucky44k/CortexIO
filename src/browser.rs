@@ -22,6 +22,8 @@ mod ffi {
         include!("desktop.h");
         #[cxx_name = "writeClipboard"]
         fn write_clipboard(urls: &QStringList, moving: bool);
+        #[cxx_name = "writeClipboardText"]
+        fn write_clipboard_text(text: &QString);
         #[cxx_name = "readClipboard"]
         fn read_clipboard() -> QStringList;
         #[cxx_name = "hasWindow"]
@@ -689,6 +691,8 @@ impl ffi::Browser {
             "descending": prefs.descending,
             "theme": prefs.theme,
             "hiddenContextActions": prefs.hidden_context_actions,
+            "extensions": prefs.extensions,
+            "animations": prefs.animations,
         });
         let places = Value::Array(desktop::places(prefs, &self.devices)).to_string();
         if save && let Some(queue) = &self.saves {
@@ -1466,7 +1470,8 @@ impl ffi::Browser {
                     self.request(false, false);
                 }
             }
-            "toggle-grid" | "icon-size" | "sort" | "descending" | "hidden" | "theme" => {
+            "toggle-grid" | "icon-size" | "sort" | "descending" | "hidden" | "theme"
+            | "toggle-extensions" | "toggle-animations" => {
                 let mut state = self.as_mut().rust_mut();
                 let settings = &mut state.preferences;
                 match action {
@@ -1482,6 +1487,8 @@ impl ffi::Browser {
                     }
                     "descending" => settings.descending = !settings.descending,
                     "hidden" => settings.hidden = !settings.hidden,
+                    "toggle-extensions" => settings.extensions = !settings.extensions,
+                    "toggle-animations" => settings.animations = !settings.animations,
                     "theme" if matches!(arg, "system" | "light" | "dark") => {
                         settings.theme = arg.into()
                     }
@@ -1516,6 +1523,44 @@ impl ffi::Browser {
                     desktop::save_settings(&self.preferences)?;
                 }
                 desktop::command(std::process::Command::new("xdg-open").arg(&path))?;
+            }
+            "copy-path" => {
+                let text = if let Ok(folder) = self.local_snapshot() {
+                    let items = self.selected_files(&folder.path)?;
+                    if items.is_empty() {
+                        folder.path.display().to_string()
+                    } else {
+                        items
+                            .into_iter()
+                            .map(|item| item.path.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                } else {
+                    desktop::address(self.path())
+                };
+                ffi::write_clipboard_text(&QString::from(text.as_str()));
+            }
+            "add-favorite" => {
+                let urls: Vec<String> = serde_json::from_str(arg)
+                    .unwrap_or_else(|_| vec![arg.to_string()]);
+                let mut added = false;
+                for raw in urls {
+                    if let Ok(path) = desktop::local_path(&raw)
+                        && path.is_dir()
+                    {
+                        let url = desktop::file_url(&path);
+                        let mut state = self.as_mut().rust_mut();
+                        let saved = &mut state.preferences.favorites;
+                        if !saved.contains(&url) {
+                            saved.push(url);
+                            added = true;
+                        }
+                    }
+                }
+                if added {
+                    self.as_mut().publish_preferences(true);
+                }
             }
             "toggle-bookmark" => {
                 let url = desktop::file_url(&self.local_snapshot()?.path);
@@ -2271,31 +2316,114 @@ impl ffi::Browser {
                 self.run(
                     "Reading properties",
                     Box::new(move |progress| {
+                        let perms_text = |m: u32| -> String {
+                            let mut s = String::with_capacity(9);
+                            for shift in [6, 3, 0] {
+                                let bits = (m >> shift) & 0o7;
+                                s.push(if bits & 4 != 0 { 'r' } else { '-' });
+                                s.push(if bits & 2 != 0 { 'w' } else { '-' });
+                                s.push(if bits & 1 != 0 { 'x' } else { '-' });
+                            }
+                            format!("{s} ({:04o})", m & 0o7777)
+                        };
+                        if let [path] = paths.as_slice() {
+                            let meta = fs::symlink_metadata(path)?;
+                            let mut total_bytes = meta.len();
+                            let mut item_count: Option<usize> = None;
+                            if meta.is_dir() {
+                                let mut stack = vec![path.clone()];
+                                let mut count = 0usize;
+                                let mut bytes = 0u64;
+                                while let Some(dir) = stack.pop() {
+                                    progress(0, None)?;
+                                    if let Ok(entries) = fs::read_dir(&dir) {
+                                        for entry in entries.flatten() {
+                                            count += 1;
+                                            if let Ok(m) = fs::symlink_metadata(entry.path()) {
+                                                if m.is_dir() && !m.is_symlink() {
+                                                    stack.push(entry.path());
+                                                } else {
+                                                    bytes = bytes.saturating_add(m.len());
+                                                }
+                                            }
+                                            if count >= 20_000 {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if count >= 20_000 {
+                                        break;
+                                    }
+                                }
+                                total_bytes = bytes;
+                                item_count = Some(count);
+                            }
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            let location = path
+                                .parent()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default();
+                            let kind = if meta.is_symlink() {
+                                "Symbolic link"
+                            } else if meta.is_dir() {
+                                "Folder"
+                            } else {
+                                "File"
+                            };
+                            let target = if meta.is_symlink() {
+                                fs::read_link(path).ok().map(|p| p.display().to_string())
+                            } else {
+                                None
+                            };
+                            let mode = meta.mode() & 0o7777;
+                            let info = json!({
+                                "single": true,
+                                "name": name,
+                                "kind": kind,
+                                "path": path.display().to_string(),
+                                "location": location,
+                                "size": size_text(total_bytes),
+                                "bytes": total_bytes,
+                                "items": item_count,
+                                "mode": mode,
+                                "permissions": perms_text(mode),
+                                "owner": format!("UID {} · GID {}", meta.uid(), meta.gid()),
+                                "modified": meta.modified().ok().and_then(date_text),
+                                "accessed": meta.accessed().ok().and_then(date_text),
+                                "created": meta.created().ok().and_then(date_text),
+                                "target": target,
+                            });
+                            return Ok(JobResult {
+                                details: Some(info.to_string()),
+                                ..JobResult::default()
+                            });
+                        }
+                        let mut total_bytes = 0u64;
                         let mut details = Vec::new();
                         for path in paths.iter().take(100) {
                             progress(0, None)?;
                             let meta = fs::symlink_metadata(path)?;
-                            let mut text = format!(
-                                "{}\n{} · mode {:04o} · UID {} · GID {}",
-                                path.display(),
+                            total_bytes = total_bytes.saturating_add(meta.len());
+                            details.push(format!(
+                                "{}  ({})",
+                                path.file_name().unwrap_or(path.as_os_str()).to_string_lossy(),
                                 size_text(meta.len()),
-                                meta.mode() & 0o7777,
-                                meta.uid(),
-                                meta.gid()
-                            );
-                            if meta.is_symlink() {
-                                text.push_str(&format!(
-                                    "\nLink target  {}",
-                                    fs::read_link(path)?.display()
-                                ));
-                            }
-                            details.push(text);
+                            ));
                         }
                         if paths.len() > 100 {
                             details.push(format!("{} additional items", paths.len() - 100));
                         }
+                        let summary = format!(
+                            "{} items selected · {}\n\n{}",
+                            paths.len(),
+                            size_text(total_bytes),
+                            details.join("\n")
+                        );
                         Ok(JobResult {
-                            details: Some(details.join("\n\n")),
+                            details: Some(summary),
                             ..JobResult::default()
                         })
                     }),
