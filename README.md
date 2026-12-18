@@ -55,7 +55,7 @@ flatpak-builder --user --install --force-clean build-dir packaging/io.github.luc
 On Arch-based systems:
 
 ```sh
-sudo pacman -S --needed base-devel rust qt6-base qt6-declarative qt6-svg qt6-wayland breeze-icons glib2 libssh2 openssl smbclient xz zlib zstd
+sudo pacman -S --needed base-devel rust qt6-base qt6-declarative qt6-svg qt6-tools qt6-wayland breeze-icons glib2 libssh2 openssl smbclient xz zlib zstd
 cargo build --release --locked
 ./target/release/cortexio
 ```

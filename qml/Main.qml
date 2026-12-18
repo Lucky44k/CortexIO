@@ -20,6 +20,7 @@ ApplicationWindow {
     }
 
     readonly property var preferences: parse(browser.settings, {})
+    onPreferencesChanged: Qt.uiLanguage = preferences.language || "en"
     readonly property var capabilities: parse(browser.capabilities, {})
     readonly property var places: parse(browser.places, [])
     readonly property var plugins: parse(browser.plugins, [])
@@ -53,20 +54,20 @@ ApplicationWindow {
         || removal.visible || forgetConnection.visible || extensions.visible || contextMenuConfig.visible
         || permissionsDialog.visible || uploadPicker.visible || destinationPicker.visible || archivePassword.visible
     readonly property var contextItems: [
-        {id: "open", label: "Open"},
-        {id: "open-with", label: "Open with…"},
-        {id: "terminal", label: "Open location in terminal"},
-        {id: "rename", label: "Rename…"},
-        {id: "copy", label: "Copy"},
-        {id: "copy-path", label: "Copy path"},
-        {id: "cut", label: "Cut"},
-        {id: "paste", label: "Paste"},
-        {id: "mkdir", label: "New folder…"},
-        {id: "trash", label: "Move to Trash…"},
-        {id: "delete", label: "Delete permanently…"},
-        {id: "archive", label: "Archive"},
-        {id: "permissions", label: "Permissions…"},
-        {id: "properties", label: "Properties"}
+        {id: "open", label: qsTr("Open")},
+        {id: "open-with", label: qsTr("Open with…")},
+        {id: "terminal", label: qsTr("Open location in terminal")},
+        {id: "rename", label: qsTr("Rename…")},
+        {id: "copy", label: qsTr("Copy")},
+        {id: "copy-path", label: qsTr("Copy path")},
+        {id: "cut", label: qsTr("Cut")},
+        {id: "paste", label: qsTr("Paste")},
+        {id: "mkdir", label: qsTr("New folder…")},
+        {id: "trash", label: qsTr("Move to Trash…")},
+        {id: "delete", label: qsTr("Delete permanently…")},
+        {id: "archive", label: qsTr("Archive")},
+        {id: "permissions", label: qsTr("Permissions…")},
+        {id: "properties", label: qsTr("Properties")}
     ]
     function contextVisible(id) {
         return !(preferences.hiddenContextActions || []).includes(id)
@@ -134,7 +135,7 @@ ApplicationWindow {
             try { return decodeURIComponent(text) } catch (error) { return text }
         }
         const rootLabel = archiveEnd >= 0 ? label(root.slice(root.lastIndexOf("/", archiveEnd) + 1, archiveEnd))
-            : root === "network:/" ? "Network" : root === "trash:/" ? "Trash"
+            : root === "network:/" ? qsTr("Network") : root === "trash:/" ? qsTr("Trash")
             : root === "/" ? "/" : root.slice(0, -1)
         const result = [{
             label: rootLabel,
@@ -401,7 +402,7 @@ ApplicationWindow {
                                         ToolTip.visible: hovered
                                     }
                                     Tool {
-                                        text: "Close tab"
+                                        text: qsTr("Close tab")
                                         icon.name: "window-close"
                                         icon.width: 14
                                         icon.height: 14
@@ -423,7 +424,7 @@ ApplicationWindow {
                 }
 
                 Tool {
-                    text: "New tab (Ctrl+T)"
+                    text: qsTr("New tab (Ctrl+T)")
                     icon.name: "list-add"
                     display: AbstractButton.IconOnly
                     onClicked: browser.action("new-tab", "")
@@ -444,48 +445,48 @@ ApplicationWindow {
                 anchors.rightMargin: 10
                 spacing: 3
                 Tool {
-                    text: "Back (Alt+Left)"
+                    text: qsTr("Back (Alt+Left)")
                     icon.name: "go-previous"
                     display: AbstractButton.IconOnly
                     enabled: window.capabilities.back === true
                     onClicked: browser.action("back", "")
                 }
                 Tool {
-                    text: "Forward (Alt+Right)"
+                    text: qsTr("Forward (Alt+Right)")
                     icon.name: "go-next"
                     display: AbstractButton.IconOnly
                     enabled: window.capabilities.forward === true
                     onClicked: browser.action("forward", "")
                 }
                 Tool {
-                    text: "Up (Alt+Up)"
+                    text: qsTr("Up (Alt+Up)")
                     icon.name: "go-up"
                     display: AbstractButton.IconOnly
                     enabled: window.capabilities.up === true
                     onClicked: browser.action("up", "")
                 }
                 Tool {
-                    text: "Refresh (F5)"
+                    text: qsTr("Refresh (F5)")
                     icon.name: "view-refresh"
                     display: AbstractButton.IconOnly
                     onClicked: browser.action("refresh", "")
                 }
                 Divider { Layout.preferredHeight: 20; Layout.leftMargin: 4; Layout.rightMargin: 4 }
                 MenuTool {
-                    text: "New"
+                    text: qsTr("New")
                     icon.name: "list-add"
                     menu: newMenu
                     enabled: !!(window.capabilities.mkdir || window.capabilities.local)
                 }
                 Tool {
-                    text: "Paste (Ctrl+V)"
+                    text: qsTr("Paste (Ctrl+V)")
                     icon.name: "edit-paste"
                     display: AbstractButton.IconOnly
                     enabled: !!(window.capabilities.local || window.capabilities.remote)
                     onClicked: browser.action("paste", "")
                 }
                 Tool {
-                    text: "Empty Trash"
+                    text: qsTr("Empty Trash")
                     icon.name: "trash-empty"
                     visible: !!window.capabilities.trash
                     enabled: (views.item?.count ?? 0) > 0
@@ -507,7 +508,7 @@ ApplicationWindow {
                         Tool {
                             readonly property string currentIcon: browser.tabIcons[browser.currentTab]
                                 || (window.capabilities.local ? "folder" : "network-server")
-                            text: "Edit location (Ctrl+L)"
+                            text: qsTr("Edit location (Ctrl+L)")
                             icon.name: currentIcon === "folder" ? "" : currentIcon
                             icon.source: currentIcon === "folder"
                                 ? "qrc:/qt/qml/CortexIO/icons/folder-" + (window.dark ? "dark" : "light") + ".svg"
@@ -550,7 +551,8 @@ ApplicationWindow {
                                             verticalAlignment: Text.AlignVCenter
                                         }
                                         Tool {
-                                            text: modelData.label
+                                            text: modelData.group === "Places" || modelData.address === "network:/"
+                                        ? qsTranslate("Places", modelData.label) : modelData.label
                                             implicitHeight: 26
                                             anchors.verticalCenter: parent.verticalCenter
                                             leftPadding: 5
@@ -573,7 +575,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             visible: editingPath
-                            Accessible.name: "Location"
+                            Accessible.name: qsTr("Location")
                             background: null
                             color: window.ink
                             selectByMouse: true
@@ -588,7 +590,7 @@ ApplicationWindow {
                             }
                         }
                         Tool {
-                            text: "Bookmark location"
+                            text: qsTr("Bookmark location")
                             icon.name: "bookmark-new"
                             display: AbstractButton.IconOnly
                             implicitHeight: 28
@@ -614,11 +616,12 @@ ApplicationWindow {
                             id: searchField
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            placeholderText: "Search " + (window.breadcrumbs.length
-                                ? window.breadcrumbs[window.breadcrumbs.length - 1].label : "")
+                            placeholderText: window.breadcrumbs.length
+                                ? qsTr("Search %1").arg(window.breadcrumbs[window.breadcrumbs.length - 1].label)
+                                : qsTr("Search here")
                             placeholderTextColor: window.muted
                             color: window.ink
-                            Accessible.name: "Search here"
+                            Accessible.name: qsTr("Search here")
                             background: null
                             leftPadding: 8
                             selectByMouse: true
@@ -651,25 +654,25 @@ ApplicationWindow {
                 }
                 Divider { Layout.preferredHeight: 20; Layout.leftMargin: 4; Layout.rightMargin: 4 }
                 MenuTool {
-                    text: "Sort"
+                    text: qsTr("Sort")
                     icon.name: "view-sort"
                     menu: sortMenu
                 }
                 MenuTool {
-                    text: "View"
+                    text: qsTr("View")
                     icon.name: window.grid ? "view-list-icons" : "view-list-details"
                     menu: viewMenu
                 }
                 Tool {
                     id: moreButton
-                    text: "More actions"
+                    text: qsTr("More actions")
                     icon.name: "overflow-menu"
                     display: AbstractButton.IconOnly
                     onClicked: actionsMenu.popup(moreButton, 0, height)
                 }
                 Tool {
                     id: settingsButton
-                    text: "Settings"
+                    text: qsTr("Settings")
                     icon.name: "settings-configure"
                     display: AbstractButton.IconOnly
                     onClicked: settingsMenu.popup(settingsButton, 0, settingsButton.height)
@@ -733,7 +736,7 @@ ApplicationWindow {
                                 }
 
                             LabelText {
-                                text: modelData.toUpperCase()
+                                text: qsTranslate("Places", modelData).toLocaleUpperCase()
                                 color: Qt.alpha(window.ink, 0.48)
                                 x: 10
                                 height: 24
@@ -807,7 +810,7 @@ ApplicationWindow {
                             }
                             Tool {
                                 visible: modelData === "Network"
-                                text: "Add connection…"
+                                text: qsTr("Add connection…")
                                 icon.name: "list-add"
                                 width: parent.width - 8
                                 implicitHeight: 30
@@ -860,10 +863,10 @@ ApplicationWindow {
                     anchors.rightMargin: 13
                     spacing: 0
 
-                    SortHeader { column: "name"; caption: "Name"; Layout.fillWidth: true }
-                    SortHeader { column: "modified"; caption: "Date modified"; Layout.preferredWidth: files.dateWidth }
-                    SortHeader { column: "kind"; caption: "Type"; Layout.preferredWidth: files.kindWidth }
-                    SortHeader { column: "size"; caption: "Size"; Layout.preferredWidth: files.sizeWidth }
+                    SortHeader { column: "name"; caption: qsTr("Name"); Layout.fillWidth: true }
+                    SortHeader { column: "modified"; caption: qsTr("Date modified"); Layout.preferredWidth: files.dateWidth }
+                    SortHeader { column: "kind"; caption: qsTr("Type"); Layout.preferredWidth: files.kindWidth }
+                    SortHeader { column: "size"; caption: qsTr("Size"); Layout.preferredWidth: files.sizeWidth }
                 }
             }
             Divider { Layout.fillWidth: true; visible: !window.grid; color: Qt.alpha(window.ink, 0.08) }
@@ -964,7 +967,7 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     visible: !browser.busy && !views.item?.count
                     color: window.muted
-                    text: searchField.text ? "No matching items" : "This location is empty"
+                    text: searchField.text ? qsTr("No matching items") : qsTr("This location is empty")
                 }
 
                 MouseArea {
@@ -1113,6 +1116,9 @@ ApplicationWindow {
                 id: selectionBar
                 readonly property bool shown: window.hasSelection
                     || (!!window.capabilities.remote && (!!window.capabilities.upload || !!window.capabilities.download))
+                // Keep the row laid out until the fade ends, so the pill does not collapse.
+                readonly property bool showSelection: window.hasSelection || (!shown && visible)
+                enabled: shown
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: shown ? 12 : 4
@@ -1134,45 +1140,45 @@ ApplicationWindow {
                     spacing: 4
 
                     LabelText {
-                        visible: window.hasSelection
-                        text: browser.selectionCount + " selected"
+                        visible: selectionBar.showSelection
+                        text: qsTr("%n selected", "", browser.selectionCount)
                         color: window.accent
                         font.weight: Font.DemiBold
                         Layout.rightMargin: 6
                     }
                     Tool {
-                        text: "Cut"
+                        text: qsTr("Cut")
                         icon.name: "edit-cut"
-                        visible: !!window.capabilities.local && window.hasSelection
+                        visible: !!window.capabilities.local && selectionBar.showSelection
                         onClicked: browser.action("cut", "")
                     }
                     Tool {
-                        text: "Copy"
+                        text: qsTr("Copy")
                         icon.name: "edit-copy"
-                        visible: window.hasSelection
+                        visible: selectionBar.showSelection
                         onClicked: browser.action("copy", "")
                     }
                     Tool {
-                        text: "Rename"
+                        text: qsTr("Rename")
                         icon.name: "edit-rename"
-                        visible: !!window.capabilities.rename && window.hasSelection
+                        visible: !!window.capabilities.rename && selectionBar.showSelection
                         enabled: browser.selectionCount === 1
-                        onClicked: window.ask("rename", "Rename", "New name", files.currentItemName())
+                        onClicked: window.ask("rename", qsTr("Rename"), qsTr("New name"), files.currentItemName())
                     }
                     Tool {
-                        text: window.capabilities.local ? "Trash" : "Delete"
+                        text: window.capabilities.local ? qsTr("Trash") : qsTr("Delete")
                         icon.name: "user-trash"
-                        visible: !!window.capabilities.delete && window.hasSelection
+                        visible: !!window.capabilities.delete && selectionBar.showSelection
                         onClicked: window.confirmRemoval(window.capabilities.local ? "trash" : "delete")
                     }
                     Tool {
-                        text: "Upload"
+                        text: qsTr("Upload")
                         icon.name: "document-send"
                         visible: !!window.capabilities.remote && !!window.capabilities.upload
                         onClicked: uploadPicker.open()
                     }
                     Tool {
-                        text: "Download"
+                        text: qsTr("Download")
                         icon.name: "document-save-as"
                         visible: !!window.capabilities.remote && !!window.capabilities.download
                         enabled: window.hasSelection
@@ -1274,7 +1280,7 @@ ApplicationWindow {
                     }
                 }
                 LabelText { text: entry.entryModified; color: window.muted; Layout.preferredWidth: files.dateWidth; leftPadding: 8 }
-                LabelText { text: entry.entryKind; color: window.muted; Layout.preferredWidth: files.kindWidth; leftPadding: 8 }
+                LabelText { text: qsTranslate("Places", entry.entryKind); color: window.muted; Layout.preferredWidth: files.kindWidth; leftPadding: 8 }
                 LabelText {
                     text: entry.entrySize
                     color: window.muted
@@ -1359,27 +1365,27 @@ ApplicationWindow {
                 }
                 Tool {
                     visible: browser.error.startsWith("Conflict:")
-                    text: "Skip existing"
+                    text: qsTr("Skip existing")
                     onClicked: browser.action("paste-skip", "")
                 }
                 Tool {
                     visible: browser.error.startsWith("Conflict:")
-                    text: "Keep both"
+                    text: qsTr("Keep both")
                     onClicked: browser.action("paste-keep", "")
                 }
                 Tool {
                     visible: browser.error.startsWith("Connection lost:")
-                    text: "Resume"
+                    text: qsTr("Resume")
                     icon.name: "media-playback-start"
                     onClicked: browser.action("transfer-resume", "")
                 }
                 Tool {
                     visible: browser.error.startsWith("Connection lost:")
-                    text: "Discard"
+                    text: qsTr("Discard")
                     onClicked: browser.action("transfer-discard", "")
                 }
                 Tool {
-                    text: "Dismiss message"
+                    text: qsTr("Dismiss message")
                     icon.name: "dialog-close"
                     display: AbstractButton.IconOnly
                     onClicked: browser.action("dismiss-error", "")
@@ -1397,15 +1403,15 @@ ApplicationWindow {
                 spacing: 14
 
                 LabelText {
-                    text: (views.item?.count ?? 0) + (((views.item?.count ?? 0) === 1) ? " item" : " items")
+                    text: qsTr("%n item(s)", "", views.item?.count ?? 0)
                 }
                 LabelText {
                     visible: window.hasSelection
-                    text: browser.selectionCount + " selected" + (browser.selectionSize ? ", " + browser.selectionSize : "")
+                    text: qsTr("%n selected", "", browser.selectionCount) + (browser.selectionSize ? ", " + browser.selectionSize : "")
                 }
                 LabelText {
                     Layout.fillWidth: true
-                    text: operationDialog.visible ? "" : browser.status
+                    text: operationDialog.visible ? "" : qsTranslate("Browser", browser.status)
                     horizontalAlignment: Text.AlignRight
                     color: window.muted
                 }
@@ -1419,18 +1425,18 @@ ApplicationWindow {
                     value: Math.max(0, browser.progress)
                     indeterminate: visible && browser.progress < 0
                     Layout.preferredWidth: 112
-                    Accessible.name: "Operation progress"
+                    Accessible.name: qsTr("Operation progress")
                 }
                 Tool {
                     visible: browser.operationActive && !operationDialog.visible
-                    text: "Progress"
+                    text: qsTr("Progress")
                     implicitHeight: 24
                     enabled: !window.blockingDialogOpen
                     onClicked: operationDialog.open()
                 }
                 Tool {
                     visible: browser.busy && !operationDialog.visible
-                    text: "Cancel operation"
+                    text: qsTr("Cancel operation")
                     icon.name: "process-stop"
                     implicitHeight: 24
                     display: AbstractButton.IconOnly
@@ -1446,10 +1452,10 @@ ApplicationWindow {
                     value: window.iconSize
                     Layout.preferredWidth: 130
                     focusPolicy: Qt.NoFocus
-                    Accessible.name: "Icon size"
+                    Accessible.name: qsTr("Icon size")
                     onMoved: if (value !== window.iconSize) browser.action("icon-size", String(value))
                     ToolTip.visible: hovered || pressed
-                    ToolTip.text: "Icon size: " + value + " px"
+                    ToolTip.text: qsTr("Icon size: %1 px").arg(value)
                     ToolTip.delay: 500
                     // Drawn here because the KDE style takes its colors from the system scheme.
                     background: Rectangle {
@@ -1484,21 +1490,21 @@ ApplicationWindow {
     Menu {
         id: newMenu
         MenuItem {
-            text: "Folder…"
+            text: qsTr("Folder…")
             enabled: window.capabilities.mkdir || window.capabilities.local
-            onTriggered: window.ask("mkdir", "New folder", "Folder name", "")
+            onTriggered: window.ask("mkdir", qsTr("New folder"), qsTr("Folder name"), "")
         }
         MenuItem {
-            text: "Empty file…"
+            text: qsTr("Empty file…")
             enabled: window.capabilities.local
-            onTriggered: window.ask("touch", "New file", "File name", "")
+            onTriggered: window.ask("touch", qsTr("New file"), qsTr("File name"), "")
         }
     }
 
     Menu {
         id: actionsMenu
         MenuItem {
-            text: "Open"
+            text: qsTr("Open")
             icon.name: "document-open"
             visible: window.contextVisible("open")
             height: visible ? implicitHeight : 0
@@ -1506,16 +1512,16 @@ ApplicationWindow {
             onTriggered: browser.activate(views.item.currentIndex)
         }
         MenuItem {
-            text: "Open with…"
+            text: qsTr("Open with…")
             icon.name: "system-run"
             visible: window.contextVisible("open-with")
             height: visible ? implicitHeight : 0
             enabled: window.capabilities.local && browser.selectionCount === 1
-            onTriggered: window.ask("open-with", "Open with", "Application executable", "")
+            onTriggered: window.ask("open-with", qsTr("Open with"), qsTr("Application executable"), "")
         }
         MenuItem {
-            text: "Open location in terminal"
-            icon.name: window.capabilities.terminalIcon || "utilities-terminal"
+            text: qsTr("Open location in terminal")
+            icon.name: "utilities-terminal"
             icon.color: "transparent"
             visible: window.contextVisible("terminal")
             height: visible ? implicitHeight : 0
@@ -1524,15 +1530,15 @@ ApplicationWindow {
         }
         MenuSeparator {}
         MenuItem {
-            text: "Rename…"
+            text: qsTr("Rename…")
             icon.name: "edit-rename"
             visible: window.contextVisible("rename")
             height: visible ? implicitHeight : 0
             enabled: window.capabilities.rename && browser.selectionCount === 1
-            onTriggered: window.ask("rename", "Rename", "New name", files.currentItemName())
+            onTriggered: window.ask("rename", qsTr("Rename"), qsTr("New name"), files.currentItemName())
         }
         MenuItem {
-            text: "Copy"
+            text: qsTr("Copy")
             icon.name: "edit-copy"
             visible: window.contextVisible("copy")
             height: visible ? implicitHeight : 0
@@ -1540,7 +1546,7 @@ ApplicationWindow {
             onTriggered: browser.action("copy", "")
         }
         MenuItem {
-            text: "Copy path"
+            text: qsTr("Copy path")
             icon.name: "edit-copy-path"
             visible: window.contextVisible("copy-path")
             height: visible ? implicitHeight : 0
@@ -1548,7 +1554,7 @@ ApplicationWindow {
             onTriggered: browser.action("copy-path", "")
         }
         MenuItem {
-            text: "Cut"
+            text: qsTr("Cut")
             icon.name: "edit-cut"
             visible: window.contextVisible("cut")
             height: visible ? implicitHeight : 0
@@ -1556,7 +1562,7 @@ ApplicationWindow {
             onTriggered: browser.action("cut", "")
         }
         MenuItem {
-            text: "Paste"
+            text: qsTr("Paste")
             icon.name: "edit-paste"
             visible: window.contextVisible("paste")
             height: visible ? implicitHeight : 0
@@ -1564,15 +1570,15 @@ ApplicationWindow {
             onTriggered: browser.action("paste", "")
         }
         MenuItem {
-            text: "New folder…"
+            text: qsTr("New folder…")
             icon.name: "folder-new"
             visible: window.contextVisible("mkdir")
             height: visible ? implicitHeight : 0
             enabled: window.capabilities.mkdir || window.capabilities.local
-            onTriggered: window.ask("mkdir", "New folder", "Folder name", "")
+            onTriggered: window.ask("mkdir", qsTr("New folder"), qsTr("Folder name"), "")
         }
         MenuItem {
-            text: "Move to Trash…"
+            text: qsTr("Move to Trash…")
             icon.name: "user-trash"
             visible: window.capabilities.local && window.contextVisible("trash")
             height: visible ? implicitHeight : 0
@@ -1580,7 +1586,7 @@ ApplicationWindow {
             onTriggered: window.confirmRemoval("trash")
         }
         MenuItem {
-            text: "Restore"
+            text: qsTr("Restore")
             icon.name: "edit-undo"
             visible: browser.address.startsWith("trash:")
             height: visible ? implicitHeight : 0
@@ -1588,7 +1594,7 @@ ApplicationWindow {
             onTriggered: browser.action("restore", "")
         }
         MenuItem {
-            text: "Delete permanently…"
+            text: qsTr("Delete permanently…")
             icon.name: "edit-delete"
             visible: window.contextVisible("delete")
             height: visible ? implicitHeight : 0
@@ -1597,54 +1603,54 @@ ApplicationWindow {
         }
         MenuSeparator {}
         Menu {
-            title: "Archive"
+            title: qsTr("Archive")
             icon.name: "package-x-generic"
             icon.color: "transparent"
             enabled: (window.capabilities.local || window.capabilities.archive) && window.contextVisible("archive")
             MenuItem {
-                text: "Compress…"
+                text: qsTr("Compress…")
                 visible: window.capabilities.local
                 height: visible ? implicitHeight : 0
                 enabled: window.hasSelection
                 onTriggered: archiveForm.open()
             }
             MenuItem {
-                text: "Extract here"
+                text: qsTr("Extract here")
                 visible: window.capabilities.local
                 height: visible ? implicitHeight : 0
                 enabled: window.archiveSelected
                 onTriggered: window.archiveAction("extract-archive", "")
             }
             MenuItem {
-                text: "Extract to…"
+                text: qsTr("Extract to…")
                 visible: window.capabilities.local
                 height: visible ? implicitHeight : 0
                 enabled: window.archiveSelected && browser.selectionCount === 1
-                onTriggered: window.ask("extract-archive", "Extract to", "New destination folder",
+                onTriggered: window.ask("extract-archive", qsTr("Extract to"), qsTr("New destination folder"),
                                         files.currentItemName().replace(window.archivePattern, ""))
             }
             MenuItem {
-                text: "Extract selected…"
+                text: qsTr("Extract selected…")
                 visible: window.capabilities.archive
                 height: visible ? implicitHeight : 0
                 enabled: window.hasSelection
-                onTriggered: window.ask("extract", "Extract selected", "New destination folder", "")
+                onTriggered: window.ask("extract", qsTr("Extract selected"), qsTr("New destination folder"), "")
             }
             MenuItem {
-                text: "Extract all…"
+                text: qsTr("Extract all…")
                 visible: window.capabilities.archive
                 height: visible ? implicitHeight : 0
-                onTriggered: window.ask("extract-all", "Extract archive", "New destination folder", "")
+                onTriggered: window.ask("extract-all", qsTr("Extract archive"), qsTr("New destination folder"), "")
             }
             MenuItem {
-                text: "Verify archive"
+                text: qsTr("Verify archive")
                 visible: window.capabilities.archive
                 height: visible ? implicitHeight : 0
                 onTriggered: browser.action("verify", "")
             }
         }
         MenuItem {
-            text: "Permissions…"
+            text: qsTr("Permissions…")
             icon.name: "lock"
             visible: window.capabilities.local && window.contextVisible("permissions")
             height: visible ? implicitHeight : 0
@@ -1663,7 +1669,7 @@ ApplicationWindow {
             }
         }
         MenuItem {
-            text: "Make available offline"
+            text: qsTr("Make available offline")
             icon.name: "folder-download"
             visible: window.capabilities.remote === true
             height: visible ? implicitHeight : 0
@@ -1671,7 +1677,7 @@ ApplicationWindow {
             onTriggered: browser.action("pin-offline", "")
         }
         MenuItem {
-            text: "Remove offline copy"
+            text: qsTr("Remove offline copy")
             icon.name: "edit-delete"
             visible: window.capabilities.remote === true
             height: visible ? implicitHeight : 0
@@ -1679,7 +1685,7 @@ ApplicationWindow {
             onTriggered: browser.action("unpin-offline", "")
         }
         MenuItem {
-            text: "Properties"
+            text: qsTr("Properties")
             icon.name: "document-properties"
             visible: window.contextVisible("properties")
             height: visible ? implicitHeight : 0
@@ -1692,35 +1698,35 @@ ApplicationWindow {
         id: placeMenu
         property var place: ({})
         readonly property bool savedConnection: place.group === "Network" && place.address !== "network:/"
-        MenuItem { text: "Open"; onTriggered: window.go(placeMenu.place.address) }
+        MenuItem { text: qsTr("Open"); onTriggered: window.go(placeMenu.place.address) }
         MenuItem {
-            text: "Open in new tab"
+            text: qsTr("Open in new tab")
             onTriggered: browser.action("new-tab", placeMenu.place.address)
         }
         MenuItem {
-            text: "Empty Trash…"
+            text: qsTr("Empty Trash…")
             icon.name: "trash-empty"
             visible: placeMenu.place.address === "trash:/"
             height: visible ? implicitHeight : 0
             onTriggered: window.confirmRemoval("empty-trash")
         }
         MenuItem {
-            text: "Mount"
+            text: qsTr("Mount")
             visible: (placeMenu.place.address || "").startsWith("mount:")
             onTriggered: browser.action("mount", placeMenu.place.device || placeMenu.place.address)
         }
         MenuItem {
-            text: "Unmount"
+            text: qsTr("Unmount")
             visible: !!placeMenu.place.device && !(placeMenu.place.address || "").startsWith("mount:")
             onTriggered: browser.action("unmount", placeMenu.place.device)
         }
         MenuItem {
-            text: "Disconnect"
+            text: qsTr("Disconnect")
             visible: placeMenu.savedConnection
             onTriggered: browser.action("disconnect", placeMenu.place.address)
         }
         MenuItem {
-            text: "Forget connection…"
+            text: qsTr("Forget connection…")
             visible: placeMenu.savedConnection
             onTriggered: {
                 forgetConnection.address = placeMenu.place.address
@@ -1733,8 +1739,8 @@ ApplicationWindow {
     Menu {
         id: sortMenu
         Repeater {
-            model: [{id: "name", label: "Name"}, {id: "modified", label: "Date modified"},
-                    {id: "kind", label: "Type"}, {id: "size", label: "Size"}]
+            model: [{id: "name", label: qsTr("Name")}, {id: "modified", label: qsTr("Date modified")},
+                    {id: "kind", label: qsTr("Type")}, {id: "size", label: qsTr("Size")}]
             delegate: MenuItem {
                 required property var modelData
                 text: modelData.label
@@ -1745,13 +1751,13 @@ ApplicationWindow {
         }
         MenuSeparator {}
         MenuItem {
-            text: "Ascending"
+            text: qsTr("Ascending")
             checkable: true
             checked: window.preferences.descending !== true
             onTriggered: if (window.preferences.descending === true) browser.action("descending", "")
         }
         MenuItem {
-            text: "Descending"
+            text: qsTr("Descending")
             checkable: true
             checked: window.preferences.descending === true
             onTriggered: if (window.preferences.descending !== true) browser.action("descending", "")
@@ -1761,14 +1767,14 @@ ApplicationWindow {
     Menu {
         id: viewMenu
         MenuItem {
-            text: "Details"
+            text: qsTr("Details")
             icon.name: "view-list-details"
             checkable: true
             checked: !window.grid
             onTriggered: if (window.grid) browser.action("toggle-grid", "")
         }
         MenuItem {
-            text: "Icons"
+            text: qsTr("Icons")
             icon.name: "view-list-icons"
             checkable: true
             checked: window.grid
@@ -1776,13 +1782,13 @@ ApplicationWindow {
         }
         MenuSeparator {}
         MenuItem {
-            text: "Show hidden files"
+            text: qsTr("Show hidden files")
             checkable: true
             checked: window.preferences.hidden === true
             onTriggered: browser.action("hidden", "")
         }
         MenuItem {
-            text: "Show file extensions"
+            text: qsTr("Show file extensions")
             checkable: true
             checked: window.showExtensions
             onTriggered: browser.action("toggle-extensions", "")
@@ -1792,28 +1798,42 @@ ApplicationWindow {
     Menu {
         id: settingsMenu
         Menu {
-            title: "Appearance"
+            title: qsTr("Language")
             Repeater {
-                model: ["System", "Light", "Dark"]
+                model: [{id: "en", label: "English"}, {id: "de", label: "Deutsch"}, {id: "es", label: "Español"}]
                 delegate: MenuItem {
-                    required property string modelData
-                    text: modelData
+                    required property var modelData
+                    text: modelData.label
                     checkable: true
-                    checked: (window.preferences.theme || "system") === modelData.toLowerCase()
-                    onTriggered: browser.action("theme", modelData.toLowerCase())
+                    checked: (window.preferences.language || "en") === modelData.id
+                    onTriggered: browser.action("language", modelData.id)
+                }
+            }
+        }
+        Menu {
+            title: qsTr("Appearance")
+            Repeater {
+                model: [{id: "system", label: qsTr("System")},
+                        {id: "light", label: qsTr("Light")}, {id: "dark", label: qsTr("Dark")}]
+                delegate: MenuItem {
+                    required property var modelData
+                    text: modelData.label
+                    checkable: true
+                    checked: (window.preferences.theme || "system") === modelData.id
+                    onTriggered: browser.action("theme", modelData.id)
                 }
             }
         }
         MenuItem {
-            text: "Animations"
+            text: qsTr("Animations")
             checkable: true
             checked: window.animations
             onTriggered: browser.action("toggle-animations", "")
         }
-        MenuItem { text: "Context menu…"; onTriggered: contextMenuConfig.open() }
-        MenuItem { text: "Extensions…"; onTriggered: extensions.open() }
+        MenuItem { text: qsTr("Context menu…"); onTriggered: contextMenuConfig.open() }
+        MenuItem { text: qsTr("Extensions…"); onTriggered: extensions.open() }
         MenuSeparator {}
-        MenuItem { text: "Edit settings file…"; onTriggered: browser.action("edit-settings", "") }
+        MenuItem { text: qsTr("Edit settings file…"); onTriggered: browser.action("edit-settings", "") }
     }
 
     component CenterDialog: Dialog {
@@ -1839,7 +1859,7 @@ ApplicationWindow {
         x: parent.width - width - 16
         y: Math.max(0, parent.height - height - 46)
         width: Math.min(390, window.width - 32)
-        title: "File operation"
+        title: qsTr("File operation")
         modal: false
         focus: false
         closePolicy: Popup.NoAutoClose
@@ -1847,19 +1867,19 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             LabelText {
                 Layout.fillWidth: true
-                text: browser.status
+                text: qsTranslate("Browser", browser.status)
                 wrapMode: Text.Wrap
             }
             ProgressBar {
                 Layout.fillWidth: true
                 value: Math.max(0, browser.progress)
                 indeterminate: operationDialog.visible && browser.progress < 0
-                Accessible.name: "Operation progress"
+                Accessible.name: qsTr("Operation progress")
             }
         }
         footer: DialogButtonBox {
             Button {
-                text: "Hide"
+                text: qsTr("Hide")
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: {
                     operationDialog.hiddenForOperation = true
@@ -1867,7 +1887,7 @@ ApplicationWindow {
                 }
             }
             Button {
-                text: "Cancel operation"
+                text: qsTr("Cancel operation")
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: browser.action("cancel", "")
             }
@@ -1908,18 +1928,18 @@ ApplicationWindow {
     CenterDialog {
         id: removal
         property string command
-        title: command === "trash" ? "Move to Trash?"
-            : command === "empty-trash" ? "Empty Trash?"
-            : "Delete permanently?"
+        title: command === "trash" ? qsTr("Move to Trash?")
+            : command === "empty-trash" ? qsTr("Empty Trash?")
+            : qsTr("Delete permanently?")
         standardButtons: Dialog.Yes | Dialog.Cancel
         onAccepted: browser.action(command, "")
         onOpened: standardButton(Dialog.Cancel)?.forceActiveFocus()
         contentItem: Label {
             text: removal.command === "trash"
-                ? "Move " + browser.selectionCount + " selected item(s) to Trash?"
+                ? qsTr("Move %n selected item(s) to Trash?", "", browser.selectionCount)
                 : removal.command === "empty-trash"
-                ? "Permanently delete all items in Trash? This cannot be undone."
-                : "Permanently delete " + browser.selectionCount + " selected item(s)? This cannot be undone."
+                ? qsTr("Permanently delete all items in Trash? This cannot be undone.")
+                : qsTr("Permanently delete %n selected item(s)? This cannot be undone.", "", browser.selectionCount)
             color: window.ink
             wrapMode: Text.WordWrap
         }
@@ -1929,12 +1949,12 @@ ApplicationWindow {
         id: forgetConnection
         property string address
         property string connectionName
-        title: "Forget network connection?"
+        title: qsTr("Forget network connection?")
         standardButtons: Dialog.Yes | Dialog.Cancel
         onAccepted: browser.action("forget-connection", address)
         onOpened: standardButton(Dialog.Cancel)?.forceActiveFocus()
         contentItem: Label {
-            text: "Remove the saved connection “" + forgetConnection.connectionName + "”?"
+            text: qsTr("Remove the saved connection “%1”?").arg(forgetConnection.connectionName)
             textFormat: Text.PlainText
             color: window.ink
             wrapMode: Text.WordWrap
@@ -1943,7 +1963,7 @@ ApplicationWindow {
 
     CenterDialog {
         id: properties
-        title: "Properties"
+        title: qsTr("Properties")
         width: Math.min(500, window.width - 30)
         standardButtons: Dialog.Close
         readonly property var info: browser.details.startsWith("{") ? window.parse(browser.details, null) : null
@@ -1978,7 +1998,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                             }
                             LabelText {
-                                text: properties.info?.kind || ""
+                                text: qsTranslate("Places", properties.info?.kind || "")
                                 color: window.muted
                                 Layout.fillWidth: true
                             }
@@ -1993,10 +2013,10 @@ ApplicationWindow {
                         rowSpacing: 6
                         Layout.fillWidth: true
 
-                        LabelText { text: "Location:"; color: window.muted }
+                        LabelText { text: qsTr("Location:"); color: window.muted }
                         LabelText { text: properties.info?.location || ""; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
 
-                        LabelText { text: "Size:"; color: window.muted }
+                        LabelText { text: qsTr("Size:"); color: window.muted }
                         LabelText {
                             text: properties.info
                                 ? (properties.info.size + " (" + properties.info.bytes + " B)"
@@ -2005,22 +2025,22 @@ ApplicationWindow {
                             Layout.fillWidth: true
                         }
 
-                        LabelText { text: "Modified:"; color: window.muted; visible: !!(properties.info?.modified) }
+                        LabelText { text: qsTr("Modified:"); color: window.muted; visible: !!(properties.info?.modified) }
                         LabelText { text: properties.info?.modified || ""; visible: !!(properties.info?.modified); Layout.fillWidth: true }
 
-                        LabelText { text: "Accessed:"; color: window.muted; visible: !!(properties.info?.accessed) }
+                        LabelText { text: qsTr("Accessed:"); color: window.muted; visible: !!(properties.info?.accessed) }
                         LabelText { text: properties.info?.accessed || ""; visible: !!(properties.info?.accessed); Layout.fillWidth: true }
 
-                        LabelText { text: "Created:"; color: window.muted; visible: !!(properties.info?.created) }
+                        LabelText { text: qsTr("Created:"); color: window.muted; visible: !!(properties.info?.created) }
                         LabelText { text: properties.info?.created || ""; visible: !!(properties.info?.created); Layout.fillWidth: true }
 
-                        LabelText { text: "Owner:"; color: window.muted }
+                        LabelText { text: qsTr("Owner:"); color: window.muted }
                         LabelText { text: properties.info?.owner || ""; Layout.fillWidth: true }
 
-                        LabelText { text: "Permissions:"; color: window.muted }
+                        LabelText { text: qsTr("Permissions:"); color: window.muted }
                         LabelText { text: properties.info?.permissions || ""; Layout.fillWidth: true }
 
-                        LabelText { text: "Link target:"; color: window.muted; visible: !!(properties.info?.target) }
+                        LabelText { text: qsTr("Link target:"); color: window.muted; visible: !!(properties.info?.target) }
                         LabelText { text: properties.info?.target || ""; visible: !!(properties.info?.target); Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
                     }
 
@@ -2028,7 +2048,7 @@ ApplicationWindow {
                         spacing: 8
                         Layout.topMargin: 4
                         Button {
-                            text: "Permissions…"
+                            text: qsTr("Permissions…")
                             visible: !!window.capabilities.local
                             onClicked: {
                                 properties.close()
@@ -2036,7 +2056,7 @@ ApplicationWindow {
                             }
                         }
                         Button {
-                            text: "Copy path"
+                            text: qsTr("Copy path")
                             onClicked: browser.action("copy-path", "")
                         }
                     }
@@ -2059,7 +2079,7 @@ ApplicationWindow {
 
     CenterDialog {
         id: permissionsDialog
-        title: "Permissions"
+        title: qsTr("Permissions")
         property int modeValue: 0
         readonly property string octalString: "0" + modeValue.toString(8).padStart(3, "0")
         function loadFromDetails() {
@@ -2089,22 +2109,22 @@ ApplicationWindow {
                 columnSpacing: 12
                 rowSpacing: 6
                 LabelText { text: "" }
-                LabelText { text: "Read"; color: window.muted }
-                LabelText { text: "Write"; color: window.muted }
-                LabelText { text: "Execute"; color: window.muted }
+                LabelText { text: qsTr("Read"); color: window.muted }
+                LabelText { text: qsTr("Write"); color: window.muted }
+                LabelText { text: qsTr("Execute"); color: window.muted }
 
                 Repeater {
                     model: [
-                        {label: "Owner", shift: 6},
-                        {label: "Group", shift: 3},
-                        {label: "Others", shift: 0}
+                        {label: qsTr("Owner"), shift: 6},
+                        {label: qsTr("Group"), shift: 3},
+                        {label: qsTr("Others"), shift: 0}
                     ]
                     delegate: RowLayout {
                         required property var modelData
                         Layout.columnSpan: 4
                         Layout.fillWidth: true
                         spacing: 12
-                        LabelText { text: modelData.label; Layout.preferredWidth: 64 }
+                        LabelText { text: modelData.label; Layout.minimumWidth: implicitWidth }
                         CheckBox {
                             checked: ((permissionsDialog.modeValue >> modelData.shift) & 4) !== 0
                             onToggled: permissionsDialog.modeValue ^= (4 << modelData.shift)
@@ -2121,7 +2141,7 @@ ApplicationWindow {
                 }
             }
             LabelText {
-                text: "Octal: " + permissionsDialog.octalString
+                text: qsTr("Octal: %1").arg(permissionsDialog.octalString)
                 color: window.muted
             }
         }
@@ -2129,7 +2149,7 @@ ApplicationWindow {
 
     CenterDialog {
         id: archiveForm
-        title: "Compress"
+        title: qsTr("Compress")
         standardButtons: Dialog.Ok | Dialog.Cancel
         readonly property string extension: archiveFormat.currentText
         readonly property bool encryptable: extension === "7z" || extension === "zip"
@@ -2161,57 +2181,57 @@ ApplicationWindow {
             columns: 2
             columnSpacing: 12
             rowSpacing: 8
-            LabelText { text: "Name" }
+            LabelText { text: qsTr("Name") }
             RowLayout {
                 Layout.fillWidth: true
                 TextField {
                     id: archiveName
                     Layout.fillWidth: true
-                    Accessible.name: "Archive name"
+                    Accessible.name: qsTr("Archive name")
                     selectByMouse: true
                     onAccepted: if (archiveForm.valid) archiveForm.accept()
                 }
                 ComboBox {
                     id: archiveFormat
                     model: ["7z", "zip", "tar.gz", "tar.zst", "tar.xz"]
-                    Accessible.name: "Archive format"
+                    Accessible.name: qsTr("Archive format")
                 }
             }
-            LabelText { text: "Compression" }
+            LabelText { text: qsTr("Compression") }
             RowLayout {
-                SpinBox { id: compression; from: 0; to: 9; value: 6; Accessible.name: "Compression level" }
+                SpinBox { id: compression; from: 0; to: 9; value: 6; Accessible.name: qsTr("Compression level") }
                 LabelText {
                     Layout.fillWidth: true
                     color: window.muted
-                    text: compression.value === 0 ? "store" : compression.value < 4 ? "fast"
-                        : compression.value < 8 ? "normal" : "maximum"
+                    text: compression.value === 0 ? qsTr("store") : compression.value < 4 ? qsTr("fast")
+                        : compression.value < 8 ? qsTr("normal") : qsTr("maximum")
                 }
             }
-            LabelText { text: "Password"; enabled: archiveForm.encryptable }
+            LabelText { text: qsTr("Password"); enabled: archiveForm.encryptable }
             TextField {
                 id: archivePass
                 Layout.fillWidth: true
                 enabled: archiveForm.encryptable
                 echoMode: TextInput.Password
-                placeholderText: archiveForm.encryptable ? "Optional" : "Not available for " + archiveForm.extension
-                Accessible.name: "Password"
+                placeholderText: archiveForm.encryptable ? qsTr("Optional") : qsTr("Not available for %1").arg(archiveForm.extension)
+                Accessible.name: qsTr("Password")
             }
-            LabelText { text: "Confirm"; enabled: archiveForm.encryptable }
+            LabelText { text: qsTr("Confirm"); enabled: archiveForm.encryptable }
             TextField {
                 id: archiveConfirm
                 Layout.fillWidth: true
                 enabled: archiveForm.encryptable && archivePass.text.length > 0
                 echoMode: TextInput.Password
-                Accessible.name: "Confirm password"
+                Accessible.name: qsTr("Confirm password")
             }
             LabelText {
                 Layout.columnSpan: 2
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: archivePass.text !== archiveConfirm.text && archiveConfirm.text ? window.danger : window.muted
-                text: archivePass.text !== archiveConfirm.text && archiveConfirm.text ? "The passwords do not match."
-                    : archiveForm.extension === "zip" && archivePass.text ? "ZIP encrypts contents with AES-256; file names stay visible."
-                    : archiveForm.extension === "7z" && archivePass.text ? "7z encrypts contents and file names with AES-256."
+                text: archivePass.text !== archiveConfirm.text && archiveConfirm.text ? qsTr("The passwords do not match.")
+                    : archiveForm.extension === "zip" && archivePass.text ? qsTr("ZIP encrypts contents with AES-256; file names stay visible.")
+                    : archiveForm.extension === "7z" && archivePass.text ? qsTr("7z encrypts contents and file names with AES-256.")
                     : ""
                 visible: text.length > 0
             }
@@ -2220,7 +2240,7 @@ ApplicationWindow {
 
     CenterDialog {
         id: archivePassword
-        title: "Encrypted archive"
+        title: qsTr("Encrypted archive")
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: archiveSecret.forceActiveFocus()
         onAccepted: {
@@ -2232,7 +2252,7 @@ ApplicationWindow {
         onClosed: archiveSecret.clear()
         contentItem: ColumnLayout {
             LabelText {
-                text: "Enter the password for this archive."
+                text: qsTr("Enter the password for this archive.")
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
             }
@@ -2240,7 +2260,7 @@ ApplicationWindow {
                 id: archiveSecret
                 Layout.fillWidth: true
                 echoMode: TextInput.Password
-                Accessible.name: "Archive password"
+                Accessible.name: qsTr("Archive password")
                 onAccepted: archivePassword.accept()
             }
         }
@@ -2248,7 +2268,7 @@ ApplicationWindow {
 
     CenterDialog {
         id: connection
-        title: "Add network connection"
+        title: qsTr("Add network connection")
         standardButtons: Dialog.Ok | Dialog.Cancel
         readonly property bool cleartext: /^ftp:\/\//i.test(endpoint.text.trim())
         readonly property bool valid: connectionName.text.trim().length > 0 && endpoint.text.trim().length > 0
@@ -2279,14 +2299,14 @@ ApplicationWindow {
             }
         }
         contentItem: ColumnLayout {
-            LabelText { text: "Name" }
-            TextField { id: connectionName; Layout.fillWidth: true; Accessible.name: "Connection name" }
-            LabelText { text: "Endpoint" }
+            LabelText { text: qsTr("Name") }
+            TextField { id: connectionName; Layout.fillWidth: true; Accessible.name: qsTr("Connection name") }
+            LabelText { text: qsTr("Endpoint") }
             TextField {
                 id: endpoint
                 Layout.fillWidth: true
                 placeholderText: "sftp://host, ftps://host, smb://host/share, https://host/webdav/"
-                Accessible.name: "Endpoint"
+                Accessible.name: qsTr("Endpoint")
             }
             LabelText {
                 visible: connection.cleartext
@@ -2294,34 +2314,34 @@ ApplicationWindow {
                 Layout.maximumWidth: 400
                 wrapMode: Text.WordWrap
                 color: window.danger
-                text: "ftp:// is unencrypted: the password and all files travel in clear text. Use ftps:// when the server supports it."
+                text: qsTr("ftp:// is unencrypted: the password and all files travel in clear text. Use ftps:// when the server supports it.")
             }
             CheckBox {
                 id: cleartextConfirmed
                 visible: connection.cleartext
-                text: "Use unencrypted FTP anyway"
+                text: qsTr("Use unencrypted FTP anyway")
             }
-            LabelText { text: "Username" }
+            LabelText { text: qsTr("Username") }
             TextField {
                 id: username
                 Layout.fillWidth: true
-                placeholderText: /^ftps?:\/\//i.test(endpoint.text.trim()) ? "Empty for anonymous" : ""
-                Accessible.name: "Username"
+                placeholderText: /^ftps?:\/\//i.test(endpoint.text.trim()) ? qsTr("Empty for anonymous") : ""
+                Accessible.name: qsTr("Username")
             }
-            LabelText { text: "Password" }
+            LabelText { text: qsTr("Password") }
             TextField {
                 id: password
                 echoMode: TextInput.Password
                 Layout.fillWidth: true
                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                Accessible.name: "Password"
+                Accessible.name: qsTr("Password")
             }
         }
     }
 
     CenterDialog {
         id: contextMenuConfig
-        title: "Context menu"
+        title: qsTr("Context menu")
         standardButtons: Dialog.Close
         contentItem: ColumnLayout {
             spacing: 8
@@ -2345,7 +2365,7 @@ ApplicationWindow {
                 }
             }
             Button {
-                text: "Edit settings.json…"
+                text: qsTr("Edit settings.json…")
                 onClicked: browser.action("edit-settings", "")
             }
         }
@@ -2353,7 +2373,7 @@ ApplicationWindow {
 
     CenterDialog {
         id: extensions
-        title: "Extensions"
+        title: qsTr("Extensions")
         standardButtons: Dialog.Close
         contentItem: ScrollView {
             implicitHeight: Math.min(300, pluginList.implicitHeight)
@@ -2363,7 +2383,7 @@ ApplicationWindow {
                 width: parent.width
                 Label {
                     visible: window.plugins.length === 0
-                    text: "No extensions installed."
+                    text: qsTr("No extensions installed.")
                     color: window.muted
                 }
                 Repeater {
@@ -2379,7 +2399,7 @@ ApplicationWindow {
                             onToggled: browser.action(checked ? "plugin-enable" : "plugin-disable", modelData.id)
                         }
                         Button {
-                            text: "Run"
+                            text: qsTr("Run")
                             enabled: modelData.available && modelData.enabled
                             onClicked: browser.action("plugin-run", modelData.id)
                         }
@@ -2392,13 +2412,13 @@ ApplicationWindow {
     FolderDialog {
         id: destinationPicker
         property string command
-        title: "Choose a destination folder"
+        title: qsTr("Choose a destination folder")
         onAccepted: browser.action(command, String(selectedFolder))
     }
 
     FileDialog {
         id: uploadPicker
-        title: "Select files to upload"
+        title: qsTr("Select files to upload")
         fileMode: FileDialog.OpenFiles
         onAccepted: browser.action("upload", JSON.stringify(Array.from(selectedFiles, String)))
     }
@@ -2449,10 +2469,10 @@ ApplicationWindow {
     Shortcut {
         sequence: "F2"
         enabled: !window.editing && window.capabilities.rename && browser.selectionCount === 1
-        onActivated: window.ask("rename", "Rename", "New name", files.currentItemName())
+        onActivated: window.ask("rename", qsTr("Rename"), qsTr("New name"), files.currentItemName())
     }
     Shortcut {
-        sequence: "Delete"
+        sequence: qsTr("Delete")
         enabled: !window.editing && window.capabilities.delete && window.hasSelection
         onActivated: window.confirmRemoval(window.capabilities.local ? "trash" : "delete")
     }

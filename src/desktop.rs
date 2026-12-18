@@ -25,6 +25,7 @@ pub struct Settings {
     pub sort: String,
     pub descending: bool,
     pub theme: String,
+    pub language: String,
     pub favorites: Vec<String>,
     pub connections: Vec<Connection>,
     pub approved: BTreeMap<String, String>,
@@ -43,6 +44,7 @@ impl Default for Settings {
             sort: "name".into(),
             descending: false,
             theme: "system".into(),
+            language: "en".into(),
             favorites: vec![],
             connections: vec![],
             approved: BTreeMap::new(),
@@ -263,70 +265,78 @@ pub fn command(command: &mut Command) -> io::Result<()> {
     }
 }
 
-pub fn terminal_icon() -> &'static str {
-    let in_flatpak = Path::new("/.flatpak-info").exists();
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    let mut dirs = std::env::split_paths(&path_var).collect::<Vec<_>>();
-    if in_flatpak {
-        dirs.push(PathBuf::from("/run/host/usr/bin"));
-        dirs.push(PathBuf::from("/run/host/bin"));
-    }
-    for (bin, icon) in [
-        ("konsole", "konsole"),
-        ("alacritty", "Alacritty"),
-        ("kitty", "kitty"),
-        ("foot", "foot"),
-        ("gnome-terminal", "org.gnome.Terminal"),
-        ("xfce4-terminal", "org.xfce.terminal"),
-        ("kgx", "org.gnome.Console"),
-    ] {
-        if dirs.iter().any(|dir| dir.join(bin).is_file()) {
-            return icon;
-        }
-    }
-    "utilities-terminal"
-}
-
 pub fn terminal(path: &Path) -> io::Result<()> {
-    let in_flatpak = Path::new("/.flatpak-info").exists();
-    for name in [
-        "xdg-terminal-exec",
-        "konsole",
-        "kgx",
-        "alacritty",
-        "kitty",
-        "foot",
-        "gnome-terminal",
-        "xfce4-terminal",
-        "x-terminal-emulator",
-        "xterm",
-    ] {
-        let mut cmd = if in_flatpak {
-            let mut c = Command::new("flatpak-spawn");
-            c.arg("--host");
-            c.arg(format!("--directory={}", path.display()));
-            c.arg(name);
-            c
-        } else {
-            let mut c = Command::new(name);
-            c.current_dir(path);
-            c
-        };
-        match cmd.spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(());
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        }
+    // Resolve programs on the host. A successful flatpak-spawn process start says
+    // nothing about whether the requested executable exists outside the sandbox.
+    let output = host_command("sh")
+        .args([
+            "-c",
+            r#"
+            case ":$XDG_CURRENT_DESKTOP:" in
+                *:KDE:*)
+                    if command -v kreadconfig6 >/dev/null; then
+                        kreadconfig6 --file kdeglobals --group General --key TerminalApplication
+                    elif command -v kreadconfig5 >/dev/null; then
+                        kreadconfig5 --file kdeglobals --group General --key TerminalApplication
+                    fi ;;
+            esac
+        "#,
+        ])
+        .output()?;
+    let configured = if output.status.success() {
+        crate::browser::split_command(&String::from_utf8_lossy(&output.stdout))
+    } else {
+        Vec::new()
+    };
+
+    let program = configured.first().map_or("", String::as_str);
+    let output = host_command("sh")
+        .args(["-c", r#"
+            if [ -n "$1" ] && command -v -- "$1" >/dev/null; then
+                printf '%s\n' "$1"
+                exit 0
+            fi
+            if command -v xdg-terminal-exec >/dev/null &&
+                xdg-terminal-exec --print-id >/dev/null 2>&1; then
+                printf '%s\n' xdg-terminal-exec
+                exit 0
+            fi
+            for terminal in x-terminal-emulator konsole kgx gnome-terminal xfce4-terminal kitty foot alacritty xterm; do
+                if command -v "$terminal" >/dev/null; then
+                    printf '%s\n' "$terminal"
+                    exit 0
+                fi
+            done
+            exit 1
+        "#, "cortexio-terminal", program])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "No supported terminal application is installed",
+        ));
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "No supported terminal application is installed",
-    ))
+    let name = String::from_utf8_lossy(&output.stdout);
+    let name = name.trim();
+    let mut cmd = if Path::new("/.flatpak-info").exists() {
+        let mut command = Command::new("flatpak-spawn");
+        let mut directory = OsString::from("--directory=");
+        directory.push(path);
+        command.arg("--host").arg(directory).arg(name);
+        command
+    } else {
+        let mut command = Command::new(name);
+        command.current_dir(path);
+        command
+    };
+    if name == program {
+        cmd.args(&configured[1..]);
+    }
+    let mut child = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[derive(Clone, Deserialize)]

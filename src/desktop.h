@@ -4,6 +4,7 @@
 #include <QtCore/QLocale>
 #include <QtCore/QMimeData>
 #include <QtCore/QMimeDatabase>
+#include <QtCore/QProcess>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QUrl>
 #include <QtCore/QStringList>
@@ -23,6 +24,11 @@ inline void configureIcons()
     // Type names follow the English interface; dates use the system locale explicitly.
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/CortexIO/packaging/cortexio.svg")));
+}
+
+inline QStringList splitCommand(const QString &command)
+{
+    return QProcess::splitCommand(command);
 }
 
 inline void writeClipboard(const QStringList &urls, bool move)

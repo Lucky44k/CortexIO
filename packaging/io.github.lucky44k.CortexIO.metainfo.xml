@@ -15,6 +15,13 @@
   </description>
   <launchable type="desktop-id">io.github.lucky44k.CortexIO.desktop</launchable>
   <url type="homepage">https://github.com/Lucky44k/CortexIO</url>
+  <releases>
+    <release version="0.1.4" date="2026-12-18">
+      <description>
+        <p>German and Spanish translations, desktop terminal selection, a corrected pentagonal icon, and a smoother selection bar.</p>
+      </description>
+    </release>
+  </releases>
   <provides>
     <binary>cortexio</binary>
   </provides>

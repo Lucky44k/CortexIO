@@ -36,6 +36,8 @@ mod ffi {
         fn thumbnail_formats() -> QStringList;
         #[cxx_name = "mimeInfo"]
         fn mime_info(name: &QString) -> QStringList;
+        #[cxx_name = "splitCommand"]
+        fn split_command(command: &QString) -> QStringList;
         #[cxx_name = "dateText"]
         fn date_text(seconds: i64) -> QString;
     }
@@ -128,6 +130,7 @@ use cxx_qt_lib::{
     QVector,
 };
 pub use ffi::{configure_icons, has_window, install_thumbnails};
+
 use notify::{RecursiveMode, Watcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -148,6 +151,12 @@ use std::{
 
 static SETTINGS_WRITER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+pub(crate) fn split_command(command: &str) -> Vec<String> {
+    ffi::split_command(&QString::from(command.trim()))
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
 pub fn finish_background_io() {
     if let Some(writer) = SETTINGS_WRITER.lock().unwrap().take() {
         let _ = writer.join();
@@ -690,6 +699,7 @@ impl ffi::Browser {
             "sort": prefs.sort,
             "descending": prefs.descending,
             "theme": prefs.theme,
+            "language": prefs.language,
             "hiddenContextActions": prefs.hidden_context_actions,
             "extensions": prefs.extensions,
             "animations": prefs.animations,
@@ -744,7 +754,7 @@ impl ffi::Browser {
         let forward = tab.index + 1 < tab.history.len();
         let up = !matches!(self.path(), Location::Local(path) if path.parent().is_none());
         let caps = json!({"back":back,"forward":forward,"up":up,"local":local,"archive":archive,"remote":remote,"trash":trash,"network":network,
-            "download":caps.download,"upload":caps.upload,"mkdir":caps.mkdir,"rename":caps.rename,"delete":caps.delete || trash,"terminalIcon":desktop::terminal_icon()});
+            "download":caps.download,"upload":caps.upload,"mkdir":caps.mkdir,"rename":caps.rename,"delete":caps.delete || trash});
         self.as_mut().set_address(QString::from(address.as_str()));
         self.as_mut().set_tabs(tabs);
         self.as_mut().set_tab_icons(tab_icons);
@@ -1471,7 +1481,7 @@ impl ffi::Browser {
                 }
             }
             "toggle-grid" | "icon-size" | "sort" | "descending" | "hidden" | "theme"
-            | "toggle-extensions" | "toggle-animations" => {
+            | "toggle-extensions" | "toggle-animations" | "language" => {
                 let mut state = self.as_mut().rust_mut();
                 let settings = &mut state.preferences;
                 match action {
@@ -1491,6 +1501,9 @@ impl ffi::Browser {
                     "toggle-animations" => settings.animations = !settings.animations,
                     "theme" if matches!(arg, "system" | "light" | "dark") => {
                         settings.theme = arg.into()
+                    }
+                    "language" if matches!(arg, "en" | "de" | "es") => {
+                        settings.language = arg.into()
                     }
                     _ => return Err(invalid("Invalid view setting")),
                 }
